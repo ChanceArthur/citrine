@@ -1,0 +1,17 @@
+Browser out of date
+not @VOUCHED@
+and (
+  not starts_with(http.user_agent, "Mozilla/5.0 (")
+  or not (http.user_agent contains "AppleWebKit/" or http.user_agent contains "Gecko/")
+  or not (http.user_agent contains "Safari/" or http.user_agent contains "Firefox/" or http.user_agent contains "Mobile/")
+  or lower(http.user_agent) contains "bot"
+  or lower(http.user_agent) contains "crawl"
+  or lower(http.user_agent) contains "spider"
+  or lower(http.user_agent) contains "headless"
+  or lower(http.user_agent) contains "scan"
+  or (lower(http.user_agent) contains "windows" and not http.user_agent contains "Windows NT 10.")
+  or (lower(http.user_agent) contains "iphone os " and not @IPHONE@)
+  or (lower(http.user_agent) contains "mac os x" and lower(http.user_agent) contains "version/" and not @SAFARI@)
+  or (lower(http.user_agent) contains "chrome/" and not http.user_agent contains "SamsungBrowser/" and not http.user_agent contains "Ladybird/" and not @CHROME@)
+  or (lower(http.user_agent) contains "firefox/" and not @FIREFOX@)
+)

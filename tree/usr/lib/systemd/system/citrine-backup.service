@@ -1,0 +1,11 @@
+[Unit]
+Description=Back up the databases and chosen paths to R2
+After=network-online.target citrine-pool.service citrine-first-boot.service
+Wants=network-online.target
+Requires=citrine-pool.service
+ConditionPathExists=/var/lib/citrine/first-boot.done
+
+[Service]
+Type=oneshot
+TimeoutStartSec=2h
+ExecStart=/usr/libexec/citrine/backup r2
