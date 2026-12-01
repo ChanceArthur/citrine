@@ -1,0 +1,15 @@
+Fake crawler or missing headers
+(
+  (ip.src.asnum in {396982 8075} and not cf.client.bot)
+  or (
+    not @VOUCHED@
+    and not (http.request.method in {"GET" "HEAD"} and (http.request.uri.path == "/favicon.ico" or starts_with(http.request.uri.path, "/apple-touch-icon")))
+    and (
+      http.request.version == "HTTP/1.0"
+      or (http.request.version == "HTTP/1.1" and not any(lower(http.request.headers["upgrade"][*])[*] == "websocket"))
+      or not any(lower(http.request.headers.names[*])[*] == "accept-language")
+      or not any(lower(http.request.headers.names[*])[*] == "sec-fetch-mode")
+      or (lower(http.user_agent) contains "chrome/" and not http.user_agent contains "Ladybird/" and not any(lower(http.request.headers.names[*])[*] == "sec-ch-ua"))
+    )
+  )
+)

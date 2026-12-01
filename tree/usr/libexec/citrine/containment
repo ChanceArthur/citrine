@@ -1,0 +1,25 @@
+#!/bin/bash
+. /usr/libexec/citrine/common
+
+subuid=/etc/subuid
+uids=/run/citrine/containment-uids.nft
+
+name=$(id -un "$USER_UID" 2>/dev/null || echo "$USER_NAME")
+ranges=
+if [ -r "$subuid" ]; then
+  ranges=$(awk -F: -v name="$name" -v uid="$USER_UID" '
+    ($1 == name || $1 == uid) && $2 ~ /^[0-9]+$/ && $3 ~ /^[1-9][0-9]*$/ {
+      printf "%.0f %.0f\n", $2, $2 + $3 - 1
+    }' "$subuid" | sort -n -k1,1 -k2,2 | awk '
+    {
+      if (n == 0) { s = $1; e = $2; n = 1; next }
+      if ($1 <= e + 1) { if ($2 > e) e = $2; next }
+      printf ", %.0f-%.0f", s, e
+      s = $1; e = $2
+    }
+    END { if (n > 0) printf ", %.0f-%.0f", s, e }')
+fi
+
+install -d "${uids%/*}"
+printf 'define user_uids = { %s%s }\n' "$USER_UID" "$ranges" >"$uids"
+exec nft -f /etc/citrine/containment.nft
