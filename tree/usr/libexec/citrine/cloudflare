@@ -125,7 +125,7 @@ ios_version() {
 }
 
 chrome_version() {
-  curl -fsS --connect-timeout 15 --max-time 60 \
+  curl -fsSL --connect-timeout 15 --max-time 60 \
     "https://versionhistory.googleapis.com/v1/chrome/platforms/win/channels/$1/versions?pageSize=1&order_by=version%20desc" |
     jq -r '.versions[0].version // ""'
 }
@@ -169,7 +169,7 @@ ipv6_64() {
 }
 
 trace_ip() {
-  curl "$1" -fsS --connect-timeout 10 --max-time 20 https://cloudflare.com/cdn-cgi/trace 2>/dev/null |
+  curl "$1" -fsSL --connect-timeout 10 --max-time 20 https://cloudflare.com/cdn-cgi/trace 2>/dev/null |
     sed -n 's/^ip=\([^[:space:]]*\).*/\1/p' | head -n 1
 }
 
@@ -192,12 +192,12 @@ waf_rules() {
   fi
   chrome=$(current Chrome "$(chrome_version stable)" "$(chrome_version canary)") ||
     die "Google's version history lists no Chrome version"
-  firefox=$(curl -fsS --connect-timeout 15 --max-time 60 https://product-details.mozilla.org/1.0/firefox_versions.json)
+  firefox=$(curl -fsSL --connect-timeout 15 --max-time 60 https://product-details.mozilla.org/1.0/firefox_versions.json)
   firefox=$(current Firefox "$(jq -r '.LATEST_FIREFOX_VERSION // ""' <<<"$firefox")" \
     "$(jq -r '.FIREFOX_NIGHTLY // ""' <<<"$firefox")" \
     "$(jq -r '.FIREFOX_ESR // ""' <<<"$firefox")" "$(jq -r '.FIREFOX_ESR_NEXT // ""' <<<"$firefox")") ||
     die "Mozilla's product details list no Firefox version"
-  feed=$(curl -fsS --connect-timeout 15 --max-time 60 https://developer.apple.com/news/releases/rss/releases.rss)
+  feed=$(curl -fsSL --connect-timeout 15 --max-time 60 https://developer.apple.com/news/releases/rss/)
   safari=$(safari "$(ios_version '[.0-9]* \(' <<<"$feed")" "$(ios_version '' <<<"$feed")") ||
     die "Apple's developer releases list no iOS version"
   read -ra majors <<<"$safari"
