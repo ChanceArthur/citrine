@@ -19,7 +19,7 @@ case $SITE_REPO in
   https://*) export GIT_TERMINAL_PROMPT=0 ;;
   *)
     [ -r "$key" ] || die "no $key to fetch the site with"
-    export GIT_SSH_COMMAND="ssh -i $key -o IdentitiesOnly=yes -o UserKnownHostsFile=/usr/lib/citrine/known_hosts -o StrictHostKeyChecking=yes"
+    export GIT_SSH_COMMAND="ssh -i $key -o IdentitiesOnly=yes -o UserKnownHostsFile=/usr/lib/citrine/known_hosts -o StrictHostKeyChecking=yes -o KexAlgorithms=mlkem768x25519-sha256,sntrup761x25519-sha512"
     ;;
 esac
 

@@ -20,7 +20,7 @@
 - **Sync loops until nothing new** because systemd coalesces mid-run starts. `citrine-site-poll` skips the lock so it doesn't queue behind long builds.
 - **Setup and first-boot sync with `--no-build`:** user systemd may not be running yet, and a build failure would look like a failed restore and reopen the LAN. `first-boot` starts `citrine-site` and `citrine-cloudflare` when done.
 - **Linger is enabled by `first-boot` after the first sync** (not tmpfiles), or the user manager tries pulling private site images before GHCR auth exists.
-- **`cloudflared` healthcheck must be `CMD`** (no shell in image), metrics pinned to loopback (else exposed on `edge`), `Notify=healthy` enables auto-update rollback.
+- **`cloudflared` healthcheck must be `CMD`** (no shell in image), metrics pinned to loopback (else exposed on `edge`), `Notify=healthy` enables auto-update rollback. `--post-quantum` refuses classical key exchange and works only over QUIC (outbound UDP 7844).
 - **Node containers need `RunInit=true`:** Node as PID 1 ignores `SIGTERM`.
 - **Don't `deploy` right after boot:** stopping units awaiting `Notify=healthy` hangs until systemd's stop timeout.
 
@@ -30,6 +30,7 @@
 - **`citrine-pool-heal` runs `device add` before `device delete missing`** (degraded pool refuses drop first) and stays off the boot path.
 - **`mirror_pool` checks for any non-RAID1 profile** (not RAID1 presence): degraded writes create `single` chunks.
 - **Directory creation skips existing dirs** (`install -d` would clobber Postgres subuid ownership). `chattr +C` only works on newly created DB dirs.
+- **Samba requires SMB3 encryption** as defense-in-depth inside the tailnet (Tailscale falls back to classical WireGuard for pre-1.106 peers); AES-128-GCM stays last for clients without AES-256.
 - **Samba `pool` share requires `.pool-ready`:** `smb` isn't ordered after the pool, so writes to an unmounted `/var/mnt/data` hit `/var`.
 - **Container mounts use `:Z` (private MCS label).** Moving files between trees over SMB keeps the old label; copy instead.
 - **USB adopt udev rule matches `SUBSYSTEMS=="usb"`, never `ID_BUS`:** enclosures passing ATA identity report `ID_BUS=ata`.
@@ -39,6 +40,7 @@
 - **`citrine-data.service` is a user unit waiting on a pool marker:** rootless containers can't order against system units, and podman creates missing host paths on `/var`.
 - **Fixed `USER_UID`:** FCOS `core` takes 1000; quadlets go in `users/<uid>/`, not `users/` (which grants them to every user).
 - **`render` and `video` groups are joined in `first-boot`, not Ignition:** FCOS stores them in `/usr/lib/group`, which `useradd --root /sysroot` in initramfs cannot read.
+- **`05-citrine-crypto.conf` sorts before `10-citrine-setup.conf` and `50-redhat.conf`:** sshd keeps the first value it reads, and nothing may follow the setup drop-in's `Match`. It governs LAN setup (tailnet SSH uses Tailscale SSH, not `sshd`) and requires OpenSSH 9.0+ clients.
 - **`FedoraServer.xml` drops LAN `ssh` on purpose** (`tailscale0` is `trusted`). `Containerfile` must set `DefaultZone=FedoraServer` because CoreOS defaults to `public` (which allows `ssh`).
 - **`containment.nft` blocks rootless containers from tailnet addresses and host loopback (`sshd`, `smb`)**, matching user uid + `/etc/subuid` ranges read at boot (later subuid changes need reboot). `SERVE`/`SERVE_TCP` apply only in `first-boot` (live changes use `sudo tailscale serve`).
 - **`iso.sh` passes a dummy `--dest-device`:** required by `coreos-installer`; `pick-disk.sh`'s config sorts last and overrides it.

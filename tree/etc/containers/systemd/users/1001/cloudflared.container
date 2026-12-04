@@ -8,7 +8,7 @@ AutoUpdate=registry
 Network=edge.network
 EnvironmentFile=/etc/citrine/env/cloudflared.env
 Environment=TUNNEL_METRICS=127.0.0.1:20241
-Exec=tunnel --no-autoupdate run
+Exec=tunnel --no-autoupdate --post-quantum run
 HealthCmd=CMD cloudflared tunnel ready
 Notify=healthy
 
