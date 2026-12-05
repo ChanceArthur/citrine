@@ -509,6 +509,10 @@ func (a *app) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if t.spec.key == "secrets" || t.spec.key == "start:citrine-site.service" {
 			a.cfg = loadConfig()
 			a.s.zone = result[string]{}
+			a.s.trafficAll = result[traffic]{}
+			a.meta[kTrafficAll].gen++
+			a.meta[kTrafficAll].busy = false
+			a.meta[kTrafficAll].at = time.Time{}
 		}
 		return a, a.reload(append(append([]kind{}, t.spec.after...), kUnits, kUserUnits, kFailed)...)
 

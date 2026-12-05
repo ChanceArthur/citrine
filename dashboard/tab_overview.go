@@ -231,7 +231,11 @@ func (o overviewTab) health(a *app, iw int) []string {
 
 	if r := a.s.traffic; r.ok {
 		v := r.val
-		out = append(out, row(lvInfo, "Cloudflare", t.muted(plural(v.visits, "visit", "visits")+" · "+commas(v.stopped)+" stopped")+t.dim(" · "+windows[a.visitIdx].name)))
+		visits := v.overviewVisits
+		if visits == 0 {
+			visits = v.visits
+		}
+		out = append(out, row(lvInfo, "Cloudflare", t.muted(plural(visits, "visit", "visits")+" · "+commas(v.stopped)+" stopped")+t.dim(" · "+windows[a.visitIdx].name)))
 	} else if r.err != nil {
 		out = append(out, row(lvNone, "Cloudflare", t.muted(errText(r.err))))
 	} else {

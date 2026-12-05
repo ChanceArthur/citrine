@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	tea "charm.land/bubbletea/v2"
 	"github.com/coder/websocket"
 )
 
@@ -210,7 +211,7 @@ func TestTrafficKnowsWhenItLastServed(t *testing.T) {
 		{"count":1,"dimensions":{"t":"2026-11-07T11:30:00Z"}}],
 		"fetched":[{"dimensions":{"t":"2026-11-07T11:15:42Z"}}]}]}}}`)
 	since, _ := time.Parse(time.RFC3339, "2026-11-07T00:00:00Z")
-	tr, err := parseTraffic(b, since, 24*time.Hour, 48)
+	tr, err := parseTraffic(b, since, 24*time.Hour, 48, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -229,5 +230,152 @@ func TestParseVisitsHandlesOutOfOrderTimestamps(t *testing.T) {
 	vis := v.visitors[0]
 	if vis.agent != "NewUA" || vis.status != 200 || !vis.first.Before(vis.last) {
 		t.Fatalf("out-of-order log corrupted visitor: %+v", vis)
+	}
+}
+
+func TestIsBotClassifiesCrawlersAndLeavesBrowsersAlone(t *testing.T) {
+	bots := []string{
+		"",
+		"Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)",
+		"Mozilla/5.0 (Linux; Android 6.0.1; Nexus 5X Build/MMB29P) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/W.X.Y.Z Mobile Safari/537.36 (compatible; Google-InspectionTool/1.0;)",
+		"Mozilla/5.0 (compatible; Google-Site-Verification/1.0)",
+		"Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; bingbot/2.0; +http://www.bing.com/bingbot.htm)",
+		"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Safari/605.1.15 (Applebot/0.1; +http://www.apple.com/go/applebot)",
+		"facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)",
+		"Twitterbot/1.0",
+		"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_11_1) AppleWebKit/601.2.4 (KHTML, like Gecko) Version/9.0.1 Safari/601.2.4 facebookexternalhit/1.1 Facebot Twitterbot/1.0",
+		"WhatsApp/2.23.20.0",
+		"curl/8.7.1",
+	}
+	for _, ua := range bots {
+		if !isBot(ua) {
+			t.Errorf("isBot(%q) = false, want true", ua)
+		}
+	}
+	humans := []string{
+		"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Safari/537.36",
+		"Mozilla/5.0 (iPhone; CPU iPhone OS 18_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Mobile/15E148 Safari/604.1",
+		"Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:136.0) Gecko/20100101 Firefox/136.0",
+		"com.apple.WebKit.Networking/8620.1.16.10.11 Network/4277.81.1",
+		"MobileSafari/8620.1.16.10.11 CFNetwork/3826.400.120 Darwin/24.3.0",
+	}
+	for _, ua := range humans {
+		if isBot(ua) {
+			t.Errorf("isBot(%q) = true, want false", ua)
+		}
+	}
+}
+
+func TestParseVisitsSeparatesBotsAndPreservesHumansPastCap(t *testing.T) {
+	var b strings.Builder
+	base := time.Date(2026, 11, 7, 12, 0, 0, 0, time.UTC)
+	fmt.Fprintf(&b, `{"msg":"visit","time":%q,"status":200,"method":"GET","host":"example.com","path":"/","userAgent":"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15","referer":"","cf":{"cf-connecting-ip":"198.51.100.1","cf-ipcountry":"US","cf-ray":"h1"}}`+"\n", base.Format(time.RFC3339))
+	for i := 1; i <= 205; i++ {
+		ts := base.Add(time.Duration(i) * time.Second)
+		fmt.Fprintf(&b, `{"msg":"visit","time":%q,"status":200,"method":"GET","host":"example.com","path":"/","userAgent":"Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)","referer":"","cf":{"cf-connecting-ip":"66.249.66.%d","cf-ipcountry":"US","cf-ray":"b%d"}}`+"\n", ts.Format(time.RFC3339), i, i)
+	}
+	v := parseVisits(strings.NewReader(b.String()))
+	if v.requests != 206 || v.totalVisitors != 206 || len(v.visitors) != 200 {
+		t.Fatalf("all visits: reqs=%d total=%d len=%d", v.requests, v.totalVisitors, len(v.visitors))
+	}
+	if v.humanReqs != 1 || v.humanTotal != 1 || len(v.humans) != 1 || v.humans[0].ip != "198.51.100.1" {
+		t.Fatalf("humans: reqs=%d total=%d list=%+v", v.humanReqs, v.humanTotal, v.humans)
+	}
+	if _, missed := missedSince(traffic{lastServed: base.Add(206 * time.Second)}, v); missed {
+		t.Fatal("recent bot-only log entry falsely flagged a tail gap")
+	}
+}
+
+func TestTrafficQueryAndParseRespectIncludeBots(t *testing.T) {
+	qHuman := trafficQuery(24*time.Hour, false)
+	if !strings.Contains(qHuman, `verifiedBotCategory: ""`) {
+		t.Fatalf("default traffic query did not filter out verified bots:\n%s", qHuman)
+	}
+	qAll := trafficQuery(24*time.Hour, true)
+	if strings.Contains(qAll, `verifiedBotCategory: ""`) {
+		t.Fatalf("includeBots traffic query unexpectedly filtered out verified bots:\n%s", qAll)
+	}
+
+	b := []byte(`{"data":{"viewer":{"zones":[{
+		"overview":[{"sum":{"requests":100,"visits":20,"pageViews":30,"bytes":5000,"cachedBytes":4000,"cachedRequests":80}}],
+		"total":[{"count":12,"sum":{"visits":3,"edgeResponseBytes":1200},"ratio":{"status4xx":0.1,"status5xx":0.0}}],
+		"histStopped":[{"count":10,"dimensions":{"t":"2026-11-07T10:00:00Z"}}],
+		"cache":[
+			{"count":8,"sum":{"edgeResponseBytes":900},"dimensions":{"label":"hit"}},
+			{"count":4,"sum":{"edgeResponseBytes":300},"dimensions":{"label":"dynamic"}}
+		],
+		"bots":[
+			{"count":50,"dimensions":{"label":"Search Engine Crawler"}},
+			{"count":28,"dimensions":{"label":"AI Crawler"}}
+		]
+	}]}}}`)
+	since, _ := time.Parse(time.RFC3339, "2026-11-07T00:00:00Z")
+
+	human, err := parseTraffic(b, since, 24*time.Hour, 48, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if human.requests != 12 || human.visits != 3 || human.bytes != 1200 || human.cachedReqs != 8 || human.cachedBytes != 900 || human.botReqs != 78 || human.overviewVisits != 20 {
+		t.Fatalf("human traffic = %+v", human)
+	}
+
+	all, err := parseTraffic(b, since, 24*time.Hour, 48, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if all.requests != 90 || all.visits != 20 || all.pageViews != 30 || all.bytes != 5000 || all.cachedReqs != 80 || all.cachedBytes != 4000 || all.botReqs != 78 {
+		t.Fatalf("all traffic = %+v", all)
+	}
+}
+
+func TestAllowedTabFiltersBotsByDefaultAndTogglesWithB(t *testing.T) {
+	a := newApp(config{"SHIELD": "yes"}, false)
+	a.w, a.h = 120, 40
+	var al *allowedTab
+	for i, tb := range a.tabs {
+		if x, ok := tb.(*allowedTab); ok {
+			al = x
+			a.cur = i
+		}
+	}
+	if al == nil {
+		t.Fatal("allowedTab not registered when SHIELD=yes")
+	}
+	now := time.Now()
+	a.s.traffic.set(traffic{requests: 4, visits: 1, bytes: 400, botReqs: 20, bots: []count{{label: "Search Engine Crawler", n: 20}}}, nil)
+	a.s.trafficAll.set(traffic{requests: 24, visits: 6, pageViews: 9, bytes: 2400, botReqs: 20, bots: []count{{label: "Search Engine Crawler", n: 20}}}, nil)
+	a.s.visits.set(visits{
+		requests: 24, totalVisitors: 2,
+		visitors: []visitor{
+			{ip: "66.249.66.1", country: "US", agent: "Mozilla/5.0 (compatible; Googlebot/2.1)", last: now, requests: 20, bot: true},
+			{ip: "198.51.100.1", country: "US", agent: "Mozilla/5.0 Chrome/135.0.0.0", last: now.Add(-time.Minute), requests: 4},
+		},
+		humanReqs: 4, humanTotal: 1,
+		humans: []visitor{
+			{ip: "198.51.100.1", country: "US", agent: "Mozilla/5.0 Chrome/135.0.0.0", last: now.Add(-time.Minute), requests: 4},
+		},
+		lastLogged: now,
+	}, nil)
+
+	v := al.view(a, 116, 36)
+	if strings.Contains(v, "66.249.66.1") || strings.Contains(v, "Verified bots") {
+		t.Fatalf("default allowed view leaked bot traffic:\n%s", v)
+	}
+	if !strings.Contains(v, "198.51.100.1") || !strings.Contains(v, "1 bot hidden") {
+		t.Fatalf("default allowed view missed human visitor or hidden count:\n%s", v)
+	}
+
+	al.key(a, tea.KeyPressMsg{Code: 'b', Text: "b"})
+	if !al.bots {
+		t.Fatal("b did not toggle bots on")
+	}
+	v = al.view(a, 116, 36)
+	if !strings.Contains(v, "66.249.66.1") || !strings.Contains(v, "Verified bots") || !strings.Contains(v, "9 page views") {
+		t.Fatalf("toggled allowed view missed bot traffic:\n%s", v)
+	}
+
+	al.key(a, tea.KeyPressMsg{Code: 'b', Text: "b"})
+	if al.bots {
+		t.Fatal("second b did not toggle bots back off")
 	}
 }

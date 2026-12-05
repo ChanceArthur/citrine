@@ -32,6 +32,7 @@ const (
 	kSnapshots
 	kDrive
 	kTraffic
+	kTrafficAll
 	kStops
 	kVisits
 	kIfaces
@@ -60,6 +61,7 @@ var every = [kinds]time.Duration{
 	kSnapshots:  15 * time.Minute,
 	kDrive:      30 * time.Second,
 	kTraffic:    2 * time.Minute,
+	kTrafficAll: 2 * time.Minute,
 	kStops:      2 * time.Minute,
 	kVisits:     time.Minute,
 	kIfaces:     3 * time.Second,
@@ -130,40 +132,41 @@ const (
 )
 
 type store struct {
-	prev      sysReading
-	sys       sysReading
-	cpu       float64
-	mem       float64
-	rx, tx    float64
-	cpuHist   []float64
-	netHist   []float64
-	pods      result[podState]
-	stats     result[map[string]ctrStats]
-	images    result[map[string]imageInfo]
-	pending   result[map[string]string]
-	units     result[unitSet]
-	userUnits result[unitSet]
-	failed    result[[]failedUnit]
-	ostree    result[ostreeStatus]
-	versions  result[[]string]
-	tailnet   result[tailnet]
-	serve     result[[]route]
-	pool      result[pool]
-	scrub     result[scrub]
-	disks     result[[]disk]
-	smart     result[map[string]smart]
-	snapshots result[[]snapshot]
-	drive     result[drive]
-	traffic   result[traffic]
-	stops     result[[]shieldEvent]
-	visits    result[visits]
-	ifaces    result[[]iface]
-	alerts    result[[]entry]
-	zone      result[string]
-	ifPrev    map[string]ifCounters
-	ifAt      time.Time
-	ifHist    map[string][]float64
-	sudo      sudoState
+	prev       sysReading
+	sys        sysReading
+	cpu        float64
+	mem        float64
+	rx, tx     float64
+	cpuHist    []float64
+	netHist    []float64
+	pods       result[podState]
+	stats      result[map[string]ctrStats]
+	images     result[map[string]imageInfo]
+	pending    result[map[string]string]
+	units      result[unitSet]
+	userUnits  result[unitSet]
+	failed     result[[]failedUnit]
+	ostree     result[ostreeStatus]
+	versions   result[[]string]
+	tailnet    result[tailnet]
+	serve      result[[]route]
+	pool       result[pool]
+	scrub      result[scrub]
+	disks      result[[]disk]
+	smart      result[map[string]smart]
+	snapshots  result[[]snapshot]
+	drive      result[drive]
+	traffic    result[traffic]
+	trafficAll result[traffic]
+	stops      result[[]shieldEvent]
+	visits     result[visits]
+	ifaces     result[[]iface]
+	alerts     result[[]entry]
+	zone       result[string]
+	ifPrev     map[string]ifCounters
+	ifAt       time.Time
+	ifHist     map[string][]float64
+	sudo       sudoState
 }
 
 var systemExtras = []string{
@@ -297,7 +300,10 @@ func (a *app) load(k kind, gen int) tea.Cmd {
 		return fetch(k, gen, func() (drive, error) { return readDrive(point) }, keep(func(s *store) *result[drive] { return &s.drive }))
 	case kTraffic:
 		window, token, zone := a.visitWindow(), cfg["CF_API_TOKEN"], cfg["CF_ZONE_ID"]
-		return fetch(k, gen, func() (traffic, error) { return readTraffic(token, zone, window, 48) }, keep(func(s *store) *result[traffic] { return &s.traffic }))
+		return fetch(k, gen, func() (traffic, error) { return readTraffic(token, zone, window, 48, false) }, keep(func(s *store) *result[traffic] { return &s.traffic }))
+	case kTrafficAll:
+		window, token, zone := a.visitWindow(), cfg["CF_API_TOKEN"], cfg["CF_ZONE_ID"]
+		return fetch(k, gen, func() (traffic, error) { return readTraffic(token, zone, window, 48, true) }, keep(func(s *store) *result[traffic] { return &s.trafficAll }))
 	case kStops:
 		window, token, zone, withShield := a.visitWindow(), cfg["CF_API_TOKEN"], cfg["CF_ZONE_ID"], cfg["SHIELD"] == "yes"
 		return fetch(k, gen, func() ([]shieldEvent, error) { return readStops(token, zone, window, withShield) }, keep(func(s *store) *result[[]shieldEvent] { return &s.stops }))

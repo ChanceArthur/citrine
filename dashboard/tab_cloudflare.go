@@ -29,13 +29,24 @@ func (a *app) cycleWindow() tea.Cmd {
 	a.visitIdx = (a.visitIdx + 1) % len(windows)
 	a.scrolls[a.cur].off = 0
 	a.s.traffic = result[traffic]{}
+	a.s.trafficAll = result[traffic]{}
 	a.s.stops = result[[]shieldEvent]{}
 	a.s.visits = result[visits]{}
-	ks := []kind{kTraffic, kStops}
+	for _, k := range []kind{kTraffic, kTrafficAll} {
+		a.meta[k].gen++
+		a.meta[k].busy = false
+		a.meta[k].at = time.Time{}
+	}
+	ks := []kind{kStops}
+	if slices.Contains(a.active().needs(), kTrafficAll) {
+		ks = append(ks, kTrafficAll)
+	} else {
+		ks = append(ks, kTraffic)
+	}
 	if a.cfg["SHIELD"] == "yes" {
 		ks = append(ks, kVisits)
 	}
-	return a.forceReload(ks...)
+	return tea.Batch(a.forceReload(ks...), a.spinUp())
 }
 
 func (a *app) windowPicker() string {

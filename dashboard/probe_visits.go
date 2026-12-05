@@ -9,6 +9,7 @@ import (
 	"slices"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -23,12 +24,38 @@ type visitor struct {
 	status   int
 	paths    []string
 	cf       map[string]string
+	bot      bool
 }
 
 type visits struct {
 	requests      int
 	totalVisitors int
 	visitors      []visitor
+	humanReqs     int
+	humanTotal    int
+	humans        []visitor
+	lastLogged    time.Time
+}
+
+var botTokens = []string{
+	"bot", "crawl", "spider", "headless", "scan",
+	"google-inspectiontool", "google-site-verification", "googleother", "mediapartners-google",
+	"facebookexternalhit", "externalagent", "externalfetcher", "whatsapp/", "bingpreview",
+	"slurp", "feedfetcher", "lighthouse", "pagespeed", "uptime", "pingdom", "statuscake", "datadog",
+	"curl/", "wget/", "python-", "go-http-client", "scrapy", "libwww", "axios/", "node-fetch", "undici", "aiohttp", "okhttp",
+}
+
+func isBot(ua string) bool {
+	s := strings.ToLower(strings.TrimSpace(ua))
+	if s == "" {
+		return true
+	}
+	for _, tok := range botTokens {
+		if strings.Contains(s, tok) {
+			return true
+		}
+	}
+	return false
 }
 
 func readVisits(window time.Duration) (visits, error) {
@@ -81,6 +108,9 @@ func parseVisits(r io.Reader) visits {
 			e.CF[name] = clean(value)
 		}
 		v.requests++
+		if e.Time.After(v.lastLogged) {
+			v.lastLogged = e.Time
+		}
 		ip := e.CF["cf-connecting-ip"]
 		vis := by[ip]
 		if vis == nil {
@@ -102,11 +132,21 @@ func parseVisits(r io.Reader) visits {
 	}
 	v.totalVisitors = len(by)
 	for _, vis := range by {
+		vis.bot = isBot(vis.agent)
 		v.visitors = append(v.visitors, *vis)
+		if !vis.bot {
+			v.humanTotal++
+			v.humanReqs += vis.requests
+			v.humans = append(v.humans, *vis)
+		}
 	}
 	sort.Slice(v.visitors, func(i, j int) bool { return v.visitors[i].last.After(v.visitors[j].last) })
 	if len(v.visitors) > 200 {
 		v.visitors = v.visitors[:200]
+	}
+	sort.Slice(v.humans, func(i, j int) bool { return v.humans[i].last.After(v.humans[j].last) })
+	if len(v.humans) > 200 {
+		v.humans = v.humans[:200]
 	}
 	return v
 }

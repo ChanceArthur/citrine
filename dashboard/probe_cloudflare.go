@@ -38,27 +38,29 @@ type shieldEvent struct {
 }
 
 type traffic struct {
-	requests    int
-	totalReqs   int
-	visits      int
-	pageViews   int
-	bytes       uint64
-	cachedBytes uint64
-	cachedReqs  int
-	stopped     int
-	status4xx   float64
-	status5xx   float64
-	originP50   float64
-	originP95   float64
-	hist        []float64
-	histStopped []float64
-	lastServed  time.Time
-	countries   []count
-	paths       []count
-	statuses    []count
-	cache       []count
-	security    []count
-	bots        []count
+	requests       int
+	totalReqs      int
+	visits         int
+	overviewVisits int
+	pageViews      int
+	bytes          uint64
+	cachedBytes    uint64
+	cachedReqs     int
+	stopped        int
+	botReqs        int
+	status4xx      float64
+	status5xx      float64
+	originP50      float64
+	originP95      float64
+	hist           []float64
+	histStopped    []float64
+	lastServed     time.Time
+	countries      []count
+	paths          []count
+	statuses       []count
+	cache          []count
+	security       []count
+	bots           []count
 }
 
 func trafficStep(window time.Duration) string {
@@ -76,29 +78,36 @@ const (
 	eyeball       = windowed + `, requestSource: "eyeball"`
 	shieldBlocked = eyeball + `, edgeResponseStatus: 403, securitySource: "unknown"`
 	served        = eyeball + `, AND: [{OR: [{securitySource: "unknown"}, {securityAction: "link_maze_injected"}]}, {OR: [{edgeResponseStatus_neq: 403}, {securitySource_neq: "unknown"}]}]`
+	human         = served + `, verifiedBotCategory: ""`
 	stopped       = eyeball + `, OR: [{securitySource_neq: "unknown", securityAction_neq: "link_maze_injected"}, {edgeResponseStatus: 403, securitySource: "unknown"}]`
 	stopsLimit    = 1000
 )
 
-func trafficQuery(window time.Duration) string {
+func trafficQuery(window time.Duration, includeBots bool) string {
 	step := trafficStep(window)
+	scope := human
+	originFilter := windowed + `, originResponseDurationMs_gt: 0, verifiedBotCategory: ""`
+	if includeBots {
+		scope = served
+		originFilter = windowed + `, originResponseDurationMs_gt: 0`
+	}
 	return fmt.Sprintf(`query($zone: string!, $since: Time!, $until: Time!) {
   viewer { zones(filter: {zoneTag: $zone}) {
     overview: httpRequestsOverviewAdaptiveGroups(limit: 1, filter: {%[1]s}) { sum { requests visits pageViews bytes cachedBytes cachedRequests } }
     shieldBlocked: httpRequestsAdaptiveGroups(limit: 1, filter: {%[4]s}) { count }
-    total: httpRequestsAdaptiveGroups(limit: 1, filter: {%[2]s}) { ratio { status4xx status5xx } }
-    origin: httpRequestsAdaptiveGroups(limit: 1, filter: {%[1]s, originResponseDurationMs_gt: 0}) { quantiles { p50: originResponseDurationMsP50 p95: originResponseDurationMsP95 } }
-    hist: httpRequestsAdaptiveGroups(limit: 1000, filter: {%[2]s}, orderBy: [%[5]s_ASC]) { count dimensions { t: %[5]s } }
+    total: httpRequestsAdaptiveGroups(limit: 1, filter: {%[7]s}) { count sum { visits edgeResponseBytes } ratio { status4xx status5xx } }
+    origin: httpRequestsAdaptiveGroups(limit: 1, filter: {%[8]s}) { quantiles { p50: originResponseDurationMsP50 p95: originResponseDurationMsP95 } }
+    hist: httpRequestsAdaptiveGroups(limit: 1000, filter: {%[7]s}, orderBy: [%[5]s_ASC]) { count dimensions { t: %[5]s } }
     histStopped: httpRequestsAdaptiveGroups(limit: 1000, filter: {%[3]s}, orderBy: [%[5]s_ASC]) { count dimensions { t: %[5]s } }
     fetched: httpRequestsAdaptiveGroups(limit: 1, filter: {%[2]s, cacheStatus_neq: "none"}, orderBy: [datetime_DESC]) { dimensions { t: datetime } }
-    countries: httpRequestsAdaptiveGroups(limit: 5, filter: {%[2]s}, orderBy: [count_DESC]) { count dimensions { label: clientCountryName } }
-    paths: httpRequestsAdaptiveGroups(limit: 5, filter: {%[2]s, securitySource: "unknown"}, orderBy: [count_DESC]) { count dimensions { label: clientRequestPath } }
-    statuses: httpRequestsAdaptiveGroups(limit: 5, filter: {%[2]s}, orderBy: [count_DESC]) { count dimensions { label: edgeResponseStatus } }
-    cache: httpRequestsAdaptiveGroups(limit: 5, filter: {%[2]s}, orderBy: [count_DESC]) { count dimensions { label: cacheStatus } }
+    countries: httpRequestsAdaptiveGroups(limit: 5, filter: {%[7]s}, orderBy: [count_DESC]) { count dimensions { label: clientCountryName } }
+    paths: httpRequestsAdaptiveGroups(limit: 5, filter: {%[7]s, securitySource: "unknown"}, orderBy: [count_DESC]) { count dimensions { label: clientRequestPath } }
+    statuses: httpRequestsAdaptiveGroups(limit: 5, filter: {%[7]s}, orderBy: [count_DESC]) { count dimensions { label: edgeResponseStatus } }
+    cache: httpRequestsAdaptiveGroups(limit: 20, filter: {%[7]s}, orderBy: [count_DESC]) { count sum { edgeResponseBytes } dimensions { label: cacheStatus } }
     security: httpRequestsAdaptiveGroups(limit: 5, filter: {%[6]s, securitySource_neq: "unknown", securityAction_neq: "link_maze_injected"}, orderBy: [count_DESC]) { count dimensions { action: securityAction source: securitySource } }
-    bots: httpRequestsAdaptiveGroups(limit: 5, filter: {%[2]s, verifiedBotCategory_neq: ""}, orderBy: [count_DESC]) { count dimensions { label: verifiedBotCategory } }
+    bots: httpRequestsAdaptiveGroups(limit: 20, filter: {%[2]s, verifiedBotCategory_neq: ""}, orderBy: [count_DESC]) { count dimensions { label: verifiedBotCategory } }
   } }
-}`, windowed, served, stopped, shieldBlocked, step, eyeball)
+}`, windowed, served, stopped, shieldBlocked, step, eyeball, scope, originFilter)
 }
 
 var stopsQuery = fmt.Sprintf(`query($zone: string!, $since: Time!, $until: Time!) {
@@ -151,12 +160,12 @@ func cfAsk(token, zone, query string, window time.Duration) ([]byte, time.Time, 
 	return b, since, nil
 }
 
-func readTraffic(token, zone string, window time.Duration, buckets int) (traffic, error) {
-	b, since, err := cfAsk(token, zone, trafficQuery(window), window)
+func readTraffic(token, zone string, window time.Duration, buckets int, includeBots bool) (traffic, error) {
+	b, since, err := cfAsk(token, zone, trafficQuery(window, includeBots), window)
 	if err != nil {
 		return traffic{}, err
 	}
-	return parseTraffic(b, since, window, buckets)
+	return parseTraffic(b, since, window, buckets, includeBots)
 }
 
 func readStops(token, zone string, window time.Duration, withShield bool) ([]shieldEvent, error) {
@@ -234,12 +243,13 @@ func readStops(token, zone string, window time.Duration, withShield bool) ([]shi
 type cfGroup struct {
 	Count int `json:"count"`
 	Sum   struct {
-		Requests       int    `json:"requests"`
-		Visits         int    `json:"visits"`
-		PageViews      int    `json:"pageViews"`
-		Bytes          uint64 `json:"bytes"`
-		CachedBytes    uint64 `json:"cachedBytes"`
-		CachedRequests int    `json:"cachedRequests"`
+		Requests          int    `json:"requests"`
+		Visits            int    `json:"visits"`
+		PageViews         int    `json:"pageViews"`
+		Bytes             uint64 `json:"bytes"`
+		EdgeResponseBytes uint64 `json:"edgeResponseBytes"`
+		CachedBytes       uint64 `json:"cachedBytes"`
+		CachedRequests    int    `json:"cachedRequests"`
 	} `json:"sum"`
 	Ratio struct {
 		Status4xx float64 `json:"status4xx"`
@@ -275,7 +285,15 @@ type cfEvent struct {
 	UserAgent   string    `json:"userAgent"`
 }
 
-func parseTraffic(b []byte, since time.Time, window time.Duration, buckets int) (traffic, error) {
+func isCachedStatus(status string) bool {
+	switch strings.ToLower(status) {
+	case "hit", "stale", "revalidated", "updating", "stream_hit":
+		return true
+	}
+	return false
+}
+
+func parseTraffic(b []byte, since time.Time, window time.Duration, buckets int, includeBots bool) (traffic, error) {
 	var r struct {
 		Data struct {
 			Viewer struct {
@@ -316,27 +334,44 @@ func parseTraffic(b []byte, since time.Time, window time.Duration, buckets int) 
 		countries:   labelled(z.Countries),
 		paths:       labelled(z.Paths),
 		statuses:    statuses(z.Statuses),
-		cache:       labelled(z.Cache),
-		bots:        labelled(z.Bots),
+		cache:       labelled(z.Cache[:min(len(z.Cache), 5)]),
+		bots:        labelled(z.Bots[:min(len(z.Bots), 5)]),
+	}
+	for _, g := range z.Bots {
+		e.botReqs += g.Count
 	}
 	if len(z.Fetched) > 0 {
 		e.lastServed = z.Fetched[0].Dimensions.T
 	}
+	for _, g := range z.HistStopped {
+		e.stopped += g.Count
+	}
 	if len(z.Overview) > 0 {
 		s := z.Overview[0].Sum
-		e.requests, e.totalReqs, e.visits, e.pageViews = s.Requests, s.Requests, s.Visits, s.PageViews
-		e.bytes, e.cachedBytes, e.cachedReqs = s.Bytes, s.CachedBytes, s.CachedRequests
+		e.overviewVisits = s.Visits
+		if includeBots {
+			e.requests, e.totalReqs, e.visits, e.pageViews = max(0, s.Requests-e.stopped), s.Requests, s.Visits, s.PageViews
+			e.bytes, e.cachedBytes, e.cachedReqs = s.Bytes, s.CachedBytes, s.CachedRequests
+		}
 	}
 	if len(z.Total) > 0 {
-		e.status4xx, e.status5xx = z.Total[0].Ratio.Status4xx, z.Total[0].Ratio.Status5xx
+		t := z.Total[0]
+		e.status4xx, e.status5xx = t.Ratio.Status4xx, t.Ratio.Status5xx
+		if !includeBots {
+			e.requests, e.totalReqs, e.visits, e.bytes = t.Count, t.Count, t.Sum.Visits, t.Sum.EdgeResponseBytes
+		}
+	}
+	if !includeBots {
+		for _, g := range z.Cache {
+			if g.Dimensions.Label != nil && isCachedStatus(fmt.Sprint(g.Dimensions.Label)) {
+				e.cachedReqs += g.Count
+				e.cachedBytes += g.Sum.EdgeResponseBytes
+			}
+		}
 	}
 	if len(z.Origin) > 0 {
 		e.originP50, e.originP95 = z.Origin[0].Quantiles.P50, z.Origin[0].Quantiles.P95
 	}
-	for _, g := range z.HistStopped {
-		e.stopped += g.Count
-	}
-	e.requests = max(0, e.requests-e.stopped)
 	for _, g := range z.Security {
 		e.security = append(e.security, count{label: shield(g.Dimensions.Source, g.Dimensions.Action), n: g.Count})
 	}
