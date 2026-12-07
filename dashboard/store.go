@@ -114,6 +114,7 @@ func keep[T any](pick func(s *store) *result[T]) func(a *app, v T, err error) te
 type podState struct {
 	quadlets []quadlet
 	ps       map[string]psEntry
+	apps     map[string]installedApp
 }
 
 type unitSet struct {
@@ -187,14 +188,14 @@ func (a *app) load(k kind, gen int) tea.Cmd {
 			return a.applySys(v)
 		})
 	case kContainers:
-		dir := cfg.quadlets()
+		dir, appsDir := cfg.quadlets(), cfg.apps()
 		return fetch(k, gen, func() (podState, error) {
 			qs, err := readQuadlets(dir)
 			if err != nil {
 				return podState{}, err
 			}
 			ps, err := podmanPS()
-			return podState{quadlets: qs, ps: ps}, err
+			return podState{quadlets: qs, ps: ps, apps: readApps(appsDir)}, err
 		}, func(a *app, v podState, err error) tea.Cmd {
 			a.s.pods.set(v, err)
 			if err == nil {
@@ -414,6 +415,9 @@ func (a *app) containers() []container {
 			c.image = a.s.images.val[c.ps.ImageID]
 		}
 		c.pending = a.s.pending.val[q.name]
+		if ia, ok := a.s.pods.val.apps[q.unit]; ok {
+			c.app = &ia
+		}
 		out = append(out, c)
 	}
 	return out

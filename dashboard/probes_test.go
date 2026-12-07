@@ -4,8 +4,11 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
+
+	tea "charm.land/bubbletea/v2"
 )
 
 const lsblkOut = `{ "blockdevices": [
@@ -280,5 +283,86 @@ func TestParseTagsMatchesVersionsWithoutSeconds(t *testing.T) {
 	}
 	if len(got) != 2 || got[0] != "26.04.12.1405" || got[1] != "26.04.12.0930" {
 		t.Fatalf("parseTags = %v, want [26.04.12.1405 26.04.12.0930]", got)
+	}
+}
+
+func TestReadAppsMapsContainerUnitsToApp(t *testing.T) {
+	dir := t.TempDir()
+	rec := "IMAGE=reg/web:latest\nJOIN=cms db\nUNITS=web.container worker.container web.network\nSERVE=9443=9443\n"
+	if err := os.WriteFile(filepath.Join(dir, "web"), []byte(rec), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "citrine-bad"), []byte("UNITS=citrine-bad.container\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "BAD NAME"), []byte("UNITS=bad.container\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(dir, "subdir"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	apps := readApps(dir)
+	if len(apps) != 2 {
+		t.Fatalf("readApps returned %d entries, want 2: %+v", len(apps), apps)
+	}
+	for _, u := range []string{"web.service", "worker.service"} {
+		ia, ok := apps[u]
+		if !ok || ia.name != "web" || len(ia.join) != 2 || len(ia.serve) != 1 {
+			t.Errorf("apps[%q] = %+v, ok=%v", u, ia, ok)
+		}
+	}
+	if got := readApps(filepath.Join(dir, "missing")); len(got) != 0 {
+		t.Errorf("missing dir returned %+v", got)
+	}
+}
+
+func TestContainersTabRemoveKeyOnlyForInstalledApps(t *testing.T) {
+	a := newApp(config{}, false)
+	a.w, a.h = 100, 40
+	a.s.pods.set(podState{
+		quadlets: []quadlet{
+			{unit: "cms.service", name: "cms", image: "ghcr.io/me/cms:latest"},
+			{unit: "web.service", name: "web", image: "reg/web:latest"},
+		},
+		apps: map[string]installedApp{
+			"web.service": {
+				name:  "web",
+				image: "reg/web:latest",
+				units: []string{"web.container", "web.network"},
+				join:  []string{"cms"},
+			},
+		},
+	}, nil)
+
+	ct := &containersTab{sel: 0}
+	for _, k := range ct.keys(a) {
+		if k.Help().Key == kRemove.Help().Key {
+			t.Fatal("site container should not offer remove key")
+		}
+	}
+	if cmd := ct.key(a, tea.KeyPressMsg{Code: 'd', Text: "d"}); cmd != nil || a.dlg != nil {
+		t.Fatal("pressing d on a site container should do nothing")
+	}
+
+	ct.sel = 1
+	found := false
+	for _, k := range ct.keys(a) {
+		if k.Help().Key == kRemove.Help().Key {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("installed app container should offer remove key")
+	}
+	pump(a, ct.key(a, tea.KeyPressMsg{Code: 'd', Text: "d"}))
+	if a.dlg == nil {
+		t.Fatal("pressing d on an installed app should open confirmation dialog")
+	}
+	view := a.dialogView()
+	for _, want := range []string{"Remove web?", "images", "cms", "pool"} {
+		if !strings.Contains(view, want) {
+			t.Errorf("dialog view missing %q:\n%s", want, view)
+		}
 	}
 }

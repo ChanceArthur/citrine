@@ -15,6 +15,23 @@ case \$1 in
   create) echo ctr ;;
   cp) cp -R "$T/img/." "\${3%/}/" && echo "\${3%/}" >"$T/stage" ;;
   run) echo "podman run" >>"$T/calls" ;;
+  rm | rmi) echo "podman \$*" >>"$T/calls" ;;
+  container)
+    case \$2 in
+      exists) [ -f "$T/ctrs" ] && awk -v n="\$3" '\$1 == n { found = 1; exit } END { exit !found }' "$T/ctrs" ;;
+      inspect)
+        name=\${@: -1}
+        [ -f "$T/ctrs" ] && awk -v n="\$name" '\$1 == n { print \$2; found = 1; exit } END { exit !found }' "$T/ctrs"
+        ;;
+    esac
+    ;;
+  image)
+    ref=\${@: -1}
+    case \$2 in
+      exists) [ -f "$T/images" ] && awk -v r="\$ref" '\$1 == r || \$2 == r { found = 1; exit } END { exit !found }' "$T/images" ;;
+      inspect) [ -f "$T/images" ] && awk -v r="\$ref" '\$1 == r || \$2 == r { print \$2; found = 1; exit } END { exit !found }' "$T/images" ;;
+    esac
+    ;;
 esac
 EOF
 cat >"$T/bin/tailscale" <<EOF
@@ -122,6 +139,7 @@ want "pool directories are made" '[ -d "$T/pool/web/state" ]'
 want "the tailnet port is served" 'grep -q "tailscale serve --bg --https=9443 9443" "$T/calls"'
 want "joined containers restart" 'grep -q "restart --no-block cms.service db.service" "$T/calls"'
 want "the record holds the wiring" 'grep -q "^JOIN=cms db$" "$T/pool/citrine-apps/web" && grep -q "^BACKUP=web/state$" "$T/pool/citrine-apps/web"'
+want "the record is readable by the dashboard user" '[ "$(stat -c %a "$T/pool/citrine-apps/web" 2>/dev/null || stat -f %Lp "$T/pool/citrine-apps/web")" = 644 ]'
 
 app install reg/web:latest --join cms,db --env site.env --yes
 want "reinstalling leaves joined containers running" '[ $rc = 0 ] && ! grep -q "cms.service" "$T/calls"'
@@ -132,10 +150,27 @@ want "list names it" 'grep -q "^web" "$T/out"'
 app restore
 want "restore replays the wiring" '[ $rc = 0 ] && [ "$(grep -c "^Network=web.network" "$Q/web.container")" = 1 ] && grep -q "^EnvironmentFile=" "$Q/web.container"'
 
+printf 'reg/web:latest sha256:web1\nreg/web:previous sha256:web0\n' >"$T/images"
 app remove web
 want "remove takes everything off" '[ $rc = 0 ] && [ ! -e "$Q/web.container" ] && [ ! -e "$Q/web.network" ] && [ ! -e "$Q/cms.container.d/app-web.conf" ] && [ ! -e "$T/pool/citrine-apps/web" ]'
+want "remove drops the app's images including :previous" 'grep -q "^podman rmi -- reg/web:latest$" "$T/calls" && grep -q "^podman rmi -- reg/web:previous$" "$T/calls"'
 want "remove stops serving and keeps the files" 'grep -q "tailscale serve --https=9443 off" "$T/calls" && [ -d "$T/pool/web/state" ]'
 want "the site's own units survive" '[ -e "$Q/cms.container" ] && [ -e "$Q/db.container" ]'
+rm -f "$T/images"
+
+cat >"$T/img/units/sidecar.container" <<'EOF'
+[Container]
+Image=docker.io/library/redis:7
+EOF
+echo 'Image=redis:7' >"$Q/cms.container"
+app install reg/bundle:latest --yes
+printf 'reg/bundle:latest sha256:bnd\nreg/web:latest sha256:web2\ndocker.io/library/redis:7 sha256:redis7\nredis:7 sha256:redis7\nsha256:web1 sha256:web1\n' >"$T/images"
+printf 'systemd-web sha256:web1\n' >"$T/ctrs"
+app remove web
+want "remove drops bundle, unit, and old running images plus lingering container" '[ $rc = 0 ] && grep -q "^podman rm -f -- systemd-web$" "$T/calls" && grep -q "^podman rmi -- reg/bundle:latest$" "$T/calls" && grep -q "^podman rmi -- reg/web:latest$" "$T/calls" && grep -q "^podman rmi -- sha256:web1$" "$T/calls"'
+want "remove keeps an image another quadlet uses even under another name" '! grep -q "redis:7" "$T/calls"'
+rm -f "$T/img/units/sidecar.container" "$T/images" "$T/ctrs"
+: >"$Q/cms.container"
 
 touch "$Q/web.container"
 refuses "to overwrite a unit it doesn't own" install reg/web:latest --yes

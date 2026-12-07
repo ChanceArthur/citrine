@@ -56,6 +56,13 @@ func (c config) quadlets() string {
 	return filepath.Join(quadletRoot, c["USER_UID"])
 }
 
+func (c config) apps() string {
+	if c["POOL_MOUNT"] == "" {
+		return ""
+	}
+	return filepath.Join(c["POOL_MOUNT"], "citrine-apps")
+}
+
 func (c config) repo() string {
 	img, _, _ := strings.Cut(c["IMAGE"], "@")
 	if i := strings.LastIndex(img, ":"); i > strings.LastIndex(img, "/") {

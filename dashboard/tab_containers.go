@@ -26,6 +26,7 @@ var (
 	kUpdate   = bind("u", "update all", "u")
 	kCheck    = bind("c", "check", "c")
 	kInstall  = bind("i", "install app", "i")
+	kRemove   = bind("d", "remove app", "d")
 )
 
 func (containersTab) title() string { return "Containers" }
@@ -45,6 +46,9 @@ func (c *containersTab) keys(a *app) []key.Binding {
 	}
 	if ok && c.ours(a, ct) && hasTag(a.s.images.val, c.previous(a, ct)) {
 		out = append(out, kRollback)
+	}
+	if ok && ct.app != nil {
+		out = append(out, kRemove)
 	}
 	return append(out, kUpdate, kCheck, kInstall)
 }
@@ -178,6 +182,11 @@ func (c *containersTab) key(a *app, msg tea.KeyPressMsg) tea.Cmd {
 			key: "rollback:" + unitName, title: "Roll back " + name, user: true, argv: argv, unit: unit,
 			done: name + " rolled back", after: []kind{kContainers, kImages},
 		}))
+	case key.Matches(msg, kRemove):
+		if ct.app == nil {
+			return nil
+		}
+		return c.remove(a, *ct.app)
 	}
 	return nil
 }
@@ -273,6 +282,26 @@ func (containersTab) confirmApp(a *app, p appPreview) tea.Cmd {
 	return a.confirm("Install this app?", body+"\n\nIt can read whatever this user can.", "Install", true, startCmd(spec{
 		key: "app-install", title: "Install " + p.args[0], root: true, argv: argv, unit: unit,
 		done: "App installed", after: []kind{kContainers},
+	}))
+}
+
+func (containersTab) remove(a *app, ia installedApp) tea.Cmd {
+	body := "Stops it and removes its units and images."
+	if cs := ia.containers(); len(cs) > 1 {
+		body = "Stops " + strings.Join(cs, ", ") + " and removes their units and images."
+	}
+	if len(ia.join) > 0 {
+		body += " Restarts " + strings.Join(ia.join, ", ") + " without its network."
+	}
+	if len(ia.serve) > 0 {
+		body += " Stops serving its tailnet " + plural(len(ia.serve), "port", "ports") + "."
+	}
+	body += " What it kept on the pool stays."
+	argv, unit := transient("app-remove-"+ia.name, "Remove "+ia.name, false,
+		"/usr/bin/citrine-app", "remove", ia.name)
+	return a.confirm("Remove "+ia.name+"?", body, "Remove", true, startCmd(spec{
+		key: "app-remove:" + ia.name, title: "Remove " + ia.name, root: true, argv: argv, unit: unit,
+		done: ia.name + " removed", after: []kind{kContainers, kImages, kStats, kPending, kServe},
 	}))
 }
 
@@ -445,6 +474,13 @@ func (c containersTab) detail(a *app, ct container, iw int) []string {
 		lines = append(lines, t.wrapKV("ports", t.muted(strings.Join(ct.q.ports, ", ")), kw, iw)...)
 	}
 	lines = append(lines, t.wrapKV("networks", strings.Join(net, t.dim(" · ")), kw, iw)...)
+	if ct.app != nil {
+		appText := t.muted(ct.app.name)
+		if cs := ct.app.containers(); len(cs) > 1 {
+			appText += t.dim(" · " + strings.Join(cs, ", "))
+		}
+		lines = append(lines, t.wrapKV("app", appText, kw, iw)...)
+	}
 	if ct.q.description != "" {
 		lines = append(lines, t.wrapKV("about", t.soft(ct.q.description), kw, iw)...)
 	}

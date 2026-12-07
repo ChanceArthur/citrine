@@ -247,6 +247,7 @@ install_app() {
     echo "BACKUP=$backup"
     echo "BACKUP_EXCLUDE=$backup_exclude"
   } >"$record"
+  chmod 0644 "$record"
 
   as_user systemctl --user daemon-reload
   [ ${#changed[@]} -eq 0 ] || as_user systemctl --user restart --no-block "${changed[@]}"
@@ -258,12 +259,32 @@ remove_app() {
   name=${1:?$usage}
   needs_root remove
   [[ $name =~ $word ]] || die "$name isn't a name"
-  local record t p
+  local record t p c img id
+  local -a images=() refs=() running_ids=()
   record=$(record_of "$name")
   [ -f "$record" ] || die "no app called $name"
 
+  img=$(field "$record" IMAGE)
+  [ -z "$img" ] || images+=("$img")
   for p in $(field "$record" UNITS); do
-    [[ $p == *.container ]] && as_user systemctl --user stop "${p%.container}.service" || true
+    if [[ $p == *.container ]]; then
+      c=
+      if [ -f "$quadlets/$p" ]; then
+        c=$(field "$quadlets/$p" ContainerName)
+        [ -n "$c" ] || c="systemd-${p%.container}"
+        img=$(field "$quadlets/$p" Image)
+        [ -z "$img" ] || images+=("$img")
+        if id=$(as_user podman container inspect --format '{{.Image}}' -- "$c" 2>/dev/null) && [ -n "$id" ]; then
+          if [ -z "$img" ] || [ "$id" != "$(as_user podman image inspect --format '{{.Id}}' -- "$img" 2>/dev/null || true)" ]; then
+            running_ids+=("$id")
+          fi
+        fi
+      fi
+      as_user systemctl --user stop "${p%.container}.service" || true
+      if [ -n "$c" ] && as_user podman container exists "$c" 2>/dev/null; then
+        as_user podman rm -f -- "$c" >/dev/null || true
+      fi
+    fi
     rm -f "$quadlets/$p" "$quadlets/$p.d/citrine-data.conf"
     rmdir "$quadlets/$p.d" 2>/dev/null || true
   done
@@ -279,6 +300,47 @@ remove_app() {
     as_user systemctl --user restart --no-block "$t.service"
   done
   rm -f "$record"
+
+  for img in "${images[@]}"; do
+    refs+=("$img")
+    [[ $img == *:latest ]] && refs+=("${img%:latest}:previous")
+  done
+  local -A keep=() keep_id=() seen=()
+  for p in "$quadlets"/*.container; do
+    img=$(field "$p" Image)
+    if [ -n "$img" ]; then
+      keep["$img"]=1
+      [[ $img == *:latest ]] && keep["${img%:latest}:previous"]=1
+    fi
+  done
+  for p in "$state"/*; do
+    [ -f "$p" ] || continue
+    img=$(field "$p" IMAGE)
+    if [ -n "$img" ]; then
+      keep["$img"]=1
+      [[ $img == *:latest ]] && keep["${img%:latest}:previous"]=1
+    fi
+  done
+  for img in "${!keep[@]}"; do
+    id=$(as_user podman image inspect --format '{{.Id}}' -- "$img" 2>/dev/null || true)
+    [ -z "$id" ] || keep_id["$id"]=1
+  done
+  for img in "${refs[@]}"; do
+    [ -n "$img" ] && [ -z "${seen["$img"]:-}" ] && [ -z "${keep["$img"]:-}" ] || continue
+    seen["$img"]=1
+    as_user podman image exists "$img" 2>/dev/null || continue
+    id=$(as_user podman image inspect --format '{{.Id}}' -- "$img" 2>/dev/null || true)
+    [ -z "$id" ] || [ -z "${keep_id["$id"]:-}" ] || continue
+    as_user podman rmi -- "$img" >/dev/null || true
+  done
+  for id in "${running_ids[@]}"; do
+    [ -n "$id" ] && [ -z "${seen["$id"]:-}" ] && [ -z "${keep_id["$id"]:-}" ] || continue
+    seen["$id"]=1
+    if as_user podman image exists "$id" 2>/dev/null; then
+      as_user podman rmi -- "$id" >/dev/null || true
+    fi
+  done
+
   log "$name is gone; what it kept on the pool stays"
 }
 

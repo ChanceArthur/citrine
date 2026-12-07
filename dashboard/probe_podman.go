@@ -94,6 +94,79 @@ func parseQuadlet(path string) (quadlet, error) {
 	return q, sc.Err()
 }
 
+type installedApp struct {
+	name  string
+	image string
+	units []string
+	join  []string
+	serve []string
+}
+
+func (a installedApp) containers() []string {
+	var out []string
+	for _, u := range a.units {
+		if base, ok := strings.CutSuffix(u, ".container"); ok {
+			out = append(out, base)
+		}
+	}
+	return out
+}
+
+var appNameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
+
+func readApps(dir string) map[string]installedApp {
+	if dir == "" {
+		return nil
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil
+	}
+	out := map[string]installedApp{}
+	for _, e := range entries {
+		name := e.Name()
+		if e.IsDir() || !appNameRe.MatchString(name) || strings.HasPrefix(name, "citrine-") {
+			continue
+		}
+		ia, err := parseAppRecord(filepath.Join(dir, name), name)
+		if err != nil {
+			continue
+		}
+		for _, base := range ia.containers() {
+			out[base+".service"] = ia
+		}
+	}
+	return out
+}
+
+func parseAppRecord(path, name string) (installedApp, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return installedApp{}, err
+	}
+	defer f.Close()
+	ia := installedApp{name: name}
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		k, v, ok := strings.Cut(sc.Text(), "=")
+		if !ok {
+			continue
+		}
+		v = clean(v)
+		switch k {
+		case "IMAGE":
+			ia.image = v
+		case "UNITS":
+			ia.units = strings.Fields(v)
+		case "JOIN":
+			ia.join = strings.Fields(v)
+		case "SERVE":
+			ia.serve = strings.Fields(v)
+		}
+	}
+	return ia, sc.Err()
+}
+
 type psEntry struct {
 	ID        string `json:"Id"`
 	Names     []string
@@ -367,6 +440,7 @@ type container struct {
 	hasStat bool
 	image   imageInfo
 	pending string
+	app     *installedApp
 }
 
 func (c container) state() (level, string) {
