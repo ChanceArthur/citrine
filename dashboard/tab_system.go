@@ -257,7 +257,7 @@ func (s systemTab) view(a *app, w, h int) string {
 	if r.val.busy {
 		out += t.tint(lvInfo, a.spin.View()+" rpm-ostree is working on something") + "\n"
 	}
-	cols := []col{{title: "", w: 10}, {title: "version", w: 12}, {title: "built", w: 10}, {title: "image", w: 0}}
+	cols := []col{{title: "", w: 10}, {title: "version", w: 13}, {title: "built", w: 10}, {title: "image", w: 0}}
 	var rows [][]string
 	rollback, hasRollback := r.val.rollback()
 	for _, d := range r.val.deployments {

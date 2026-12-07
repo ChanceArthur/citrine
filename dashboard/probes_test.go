@@ -272,3 +272,13 @@ func TestSecretLinePreservesOuterQuotes(t *testing.T) {
 		t.Fatalf("got %q", got)
 	}
 }
+
+func TestParseTagsMatchesVersionsWithoutSeconds(t *testing.T) {
+	got, err := parseTags([]byte(`{"Tags":["latest","26.04.12.0930","26.04.12.1405","26.04.12.140559","abcdef123456"]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[0] != "26.04.12.1405" || got[1] != "26.04.12.0930" {
+		t.Fatalf("parseTags = %v, want [26.04.12.1405 26.04.12.0930]", got)
+	}
+}

@@ -30,7 +30,7 @@ jobs:
           for t in pool app setup secrets conf cloudflare; do bash .github/test/test-$t.sh; done
 
       - name: Version
-        run: echo "VERSION=$(TZ=America/New_York date +%y.%m.%d.%H%M%S)" >> "$GITHUB_ENV"
+        run: echo "VERSION=$(TZ=America/New_York date +%y.%m.%d.%H%M)" >> "$GITHUB_ENV"
 
       - name: Build
         env:

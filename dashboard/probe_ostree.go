@@ -162,7 +162,7 @@ func shortDigest(d string) string {
 	return d
 }
 
-var versionRe = regexp.MustCompile(`^\d{2}\.\d{2}\.\d{2}\.\d{6}$`)
+var versionRe = regexp.MustCompile(`^\d{2}\.\d{2}\.\d{2}\.\d{4}$`)
 
 func listVersions(repo string) ([]string, error) {
 	b, err := run(45*time.Second, "skopeo", "list-tags", "--", "docker://"+repo)

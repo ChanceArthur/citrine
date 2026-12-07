@@ -24,7 +24,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          tag=iso-$(TZ=America/New_York date +%y.%m.%d.%H%M%S)
+          tag=iso-$(TZ=America/New_York date +%y.%m.%d.%H%M)
           gh release create "$tag" "$RUNNER_TEMP/citrine-install.iso" \
             --title "Citrine install ISO, $tag" \
             --notes "Installs the latest Citrine image, then waits for setup." \
