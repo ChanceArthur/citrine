@@ -4,6 +4,4 @@
 
 # Citrine
 
-Host your Astro site at home for free – easily, safely, and securely – with Cloudflare and Tailscale.
-
 [See the project page for documentation.](https://chancearthur.com/projects/citrine)
