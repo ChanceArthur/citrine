@@ -1,9 +1,10 @@
 name: Prune
 
 on:
-  schedule:
-    - cron: "0 2 * * 0"
-      timezone: "America/New_York"
+  workflow_run:
+    workflows: ["OS"]
+    types: [completed]
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -15,6 +16,7 @@ env:
 
 jobs:
   prune:
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
     steps:
       - name: Package versions

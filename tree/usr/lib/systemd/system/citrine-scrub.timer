@@ -2,7 +2,7 @@
 Description=Scrub the Citrine data pool monthly
 
 [Timer]
-OnCalendar=Wed *-*-01..07 03:00:00
+OnCalendar=Sun *-*-01..07 03:00:00
 Persistent=true
 RandomizedDelaySec=1h
 
