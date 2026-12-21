@@ -222,7 +222,7 @@ func readStops(token, zone string, window time.Duration, withShield bool) ([]shi
 		for _, g := range z.ShieldBlocked {
 			ev := g.Dimensions
 			out = append(out, shieldEvent{
-				at: ev.Datetime, source: "shield", what: shield("shield", "block"), rule: "Shield: hosting networks",
+				at: ev.Datetime, source: "shield", what: shield("shield", "block"), rule: "Shield: hosting networks / tripwire",
 				ip: clean(ev.IP), country: clean(ev.Country), method: clean(ev.Method), host: clean(ev.Host), path: clean(ev.Path), agent: clean(ev.UserAgent), count: max(1, g.Count),
 			})
 		}
@@ -420,6 +420,8 @@ var shieldSources = map[string]string{
 	"linkMaze":        "AI Labyrinth",
 	"firewallCustom":  "custom rule",
 	"firewallManaged": "managed rule",
+	"ip":              "IP rule",
+	"ipRange":         "IP rule",
 	"bic":             "browser check",
 	"securityLevel":   "security level",
 	"ratelimit":       "rate limit",

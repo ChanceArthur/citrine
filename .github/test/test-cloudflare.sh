@@ -24,7 +24,7 @@ while [ \$# -gt 0 ]; do
     -d) body=\$2; shift ;;
     -F)
       case \$2 in
-        metadata=@*) f=\${2#metadata=@}; main=\$(jq -r .main_module "\${f%%;*}") ;;
+        metadata=@*) f=\${2#metadata=@}; cp "\${f%%;*}" "$T/metadata.json"; main=\$(jq -r .main_module "$T/metadata.json") ;;
         *=@*) part=\${2%%=*}; f=\${2#*=@}; f=\${f%%;*}; file=\${f##*/} ;;
       esac
       shift
@@ -44,6 +44,11 @@ case "\$method \$url" in
   "GET https://product-details.mozilla.org/"*) cat "$T/firefox" ;;
   "GET https://developer.apple.com/"*) cat "$T/apple" ;;
   "GET "*/entrypoint) cp "$T/live.json" "\$out"; cat "$T/live-code" ;;
+  "GET "*/firewall/access_rules/rules*)
+    p=\${url##*page=}; p=\${p%%&*}
+    if [ -f "$T/access-p\$p.json" ]; then cp "$T/access-p\$p.json" "\$out"; else cp "$T/access.json" "\$out"; fi
+    cat "$T/access-code"
+    ;;
   "POST "*/subdomain) echo '{"success":true}' >"\$out"; cat "$T/sub-code" ;;
   "GET "*/workers/routes) cat "$T/routes.json" ;;
   "GET "*/zones/zone1) echo '{"result":{"name":"example.com","account":{"id":"acct"}}}' ;;
@@ -66,7 +71,7 @@ sed -e "s|/usr/libexec/citrine/common|$T/common|" \
 
 apple() { printf '<rss><channel><title>Releases</title>\n' >"$T/apple" && printf '<item>\n%s\n</item>\n' "$@" >>"$T/apple"; }
 reset() {
-  rm -f "$T/state/"* "$T/calls" "$T/body.json" "$T/modules" "$T/trace-4" "$T/trace-6"
+  rm -f "$T/state/"* "$T/calls" "$T/body.json" "$T/metadata.json" "$T/modules" "$T/trace-4" "$T/trace-6" "$T/access-p"*.json
   printf 'SHIELD=yes\nCF_WORKERS_TOKEN=tok\nCF_ZONE_ID=zone1\n' >"$T/env"
   echo '{"versions":[{"version":"158.0.8127.37"}]}' >"$T/chrome-stable"
   echo '{"versions":[{"version":"160.0.8167.0"}]}' >"$T/chrome-canary"
@@ -75,6 +80,8 @@ reset() {
     '<title>iOS 27.2.1 (24B156)</title>' '<title>macOS 27.2.1 (26B131)</title>' '<title>iOS 18.7.12 (22H390)</title>'
   echo '{"result":{"id":"rs1","rules":[{"id":"u1","ref":"mine"},{"id":"c1","ref":"citrine-scripts"},{"id":"old","ref":"citrine-retired"}]}}' >"$T/live.json"
   echo 200 >"$T/live-code"
+  echo '{"result":[],"result_info":{"total_pages":1}}' >"$T/access.json"
+  echo 200 >"$T/access-code"
   echo 200 >"$T/sub-code"
   echo '{"result":[]}' >"$T/routes.json"
 }
@@ -101,6 +108,8 @@ run
 want "deploys the shield and the rules" '[ $rc = 0 ] && called "PUT .*/workers/scripts/citrine-shield" && called "PUT .*/entrypoint"'
 want "the shield's module is named for its file, and is its main module" \
   '[ "$(sort "$T/modules" | tr "\n" " ")" = "index.js index.js index.js " ]'
+want "binds zone id and block token to the shield" \
+  '[ "$(jq -r ".bindings[] | \"\(.type):\(.name)=\(.text)\"" "$T/metadata.json" | paste -sd, -)" = "plain_text:CF_ZONE_ID=zone1,secret_text:CF_BLOCK_TOKEN=tok" ]'
 want "the shield takes the rest of the zone" 'routed "example.com/*" citrine-shield && routed "*.example.com/*" citrine-shield'
 want "keeps the zone's other rules by id" \
   '[ "$(jq -c "[.rules[] | .id // .ref]" "$T/body.json")" = "[\"u1\",\"citrine-agent\",\"c1\"]" ]'
@@ -131,6 +140,12 @@ want "lets through the same iPhones, each listed once" \
 : >"$T/calls"
 run
 want "an unchanged run deploys nothing" '[ $rc = 0 ] && ! called PUT && ! called POST'
+
+printf 'SHIELD=yes\nCF_WORKERS_TOKEN=tok2\nCF_ZONE_ID=zone1\n' >"$T/env"
+: >"$T/calls"
+run
+want "rotating CF_WORKERS_TOKEN redeploys the shield with the new binding" \
+  '[ $rc = 0 ] && called "PUT .*/workers/scripts/citrine-shield" && ! called "entrypoint" && [ "$(jq -r ".bindings[] | select(.name == \"CF_BLOCK_TOKEN\") | .text" "$T/metadata.json")" = tok2 ]'
 
 echo '{"versions":[{"version":"159.0.8150.2"}]}' >"$T/chrome-stable"
 : >"$T/calls"
@@ -254,6 +269,32 @@ printf 'ip=2001:db8::1::2\n' >"$T/trace-6"
 run
 want "rejects malformed trace IPs and leaves the rules alone" \
   '[ $rc != 0 ] && ! called "entrypoint" && grep -q "public IP" "$T/out"'
+
+reset
+old=$(jq -rn '(now - 31 * 86400) | floor | todateiso8601 | sub("Z$"; ".123456Z")')
+fresh=$(jq -rn '(now - 5 * 86400) | floor | todateiso8601')
+jq -n --arg old "$old" --arg fresh "$fresh" '{
+  result: [
+    {id: "r-old1", mode: "block", notes: "citrine tripwire: /.env", created_on: $old},
+    {id: "r-fresh", mode: "block", notes: "citrine tripwire: /.git/config", created_on: $fresh},
+    {id: "r-manual", mode: "block", notes: "manual ban", created_on: $old}
+  ],
+  result_info: {total_pages: 2}
+}' >"$T/access-p1.json"
+jq -n --arg old "$old" '{
+  result: [{id: "r-old2", mode: "block", notes: "citrine tripwire: /wp-login.php", created_on: $old}],
+  result_info: {total_pages: 2}
+}' >"$T/access-p2.json"
+run
+want "prunes expired tripwire IP rules across pages, keeping fresh and manual rules" \
+  '[ $rc = 0 ] && called "DELETE .*/firewall/access_rules/rules/r-old1" && called "DELETE .*/firewall/access_rules/rules/r-old2" && ! called "DELETE .*/r-fresh" && ! called "DELETE .*/r-manual"'
+
+reset
+echo '{"success":false,"errors":[{"message":"Forbidden"}]}' >"$T/access.json"
+echo 403 >"$T/access-code"
+run
+want "skips tripwire cleanup cleanly when the token lacks Firewall Services Edit" \
+  '[ $rc = 0 ] && grep -q "Firewall Services Edit" "$T/out" && ! called "DELETE"'
 
 if [ "$fails" = 0 ]; then echo "cloudflare: all passed"; else
   echo "cloudflare: $fails failed"

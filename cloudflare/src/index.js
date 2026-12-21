@@ -102,6 +102,76 @@ const BAD = new Set([
   50300, 35830, 26658, 394625, 197170, 202412, 153671, 141823, 215599, 397630,
   211298, 211680, 403005, 62874,
 ]);
+const TRIPWIRES = [
+  /(?:^|\/)\.env(?:$|[._-])/,
+  /(?:^|\/)\.(?:git|svn|hg)(?:\/|$)/,
+  /(?:^|\/)\.ht(?:access|passwd)$/,
+  /(?:^|\/)\.ds_store$/,
+  /(?:^|\/)\.(?:aws|ssh|docker|kube)(?:\/|$)/,
+  /(?:^|\/)\.(?:npmrc|pypirc|netrc|bash_history)$/,
+  /(?:^|\/)wp-(?:login|config|cron|signup|settings|load)\.php(?:$|[.~_-])/,
+  /(?:^|\/)wp-(?:admin|includes|content)(?:\/|$)/,
+  /(?:^|\/)(?:xmlrpc|phpinfo|info|adminer|timthumb|eval-stdin|shell|c99|r57)\.php$/,
+  /(?:^|\/)wlwmanifest\.xml$/,
+  /(?:^|\/)(?:phpmyadmin|pma|myadmin|php-my-admin)(?:\/|$)/,
+  /(?:^|\/)vendor\/phpunit(?:\/|$)/,
+  /(?:^|\/)cgi-bin(?:\/|$)/,
+  /(?:^|\/)(?:web\.config|appsettings(?:\.[^/]+)?\.json|database\.ya?ml|secrets\.(?:ya?ml|json)|credentials\.json|docker-compose\.ya?ml)$/,
+  /(?:^|\/)(?:config|configuration|settings|local_settings)\.(?:php|bak|old|inc|yml|yaml|ini)$/,
+  /(?:^|\/)(?:backup|dump|db|database|site|www)\.(?:sql|zip|tar\.gz|tgz|bak|gz)$/,
+  /^\/(?:server-status|server-info|actuator(?:\/|$)|_profiler(?:\/|$)|telescope\/requests|debug\/default\/view|boaform\/|hnap1(?:\/|$)|autodiscover\/autodiscover\.xml)/,
+  /(?:^|\/)\.\.(?:\/|$)/,
+  /\/etc\/(?:passwd|shadow|hosts)$/,
+];
+
+const BANNED = new Set();
+
+const normalizePath = (pathname) => {
+  let decoded = pathname;
+  try {
+    decoded = decodeURIComponent(pathname);
+  } catch {}
+  return decoded.replace(/\\+/g, "/").replace(/\/+/g, "/").toLowerCase();
+};
+
+const isTripwire = (path) => TRIPWIRES.some((re) => re.test(path));
+
+const blockIp = async (ip, path, env) => {
+  if (BANNED.has(ip)) return;
+  if (BANNED.size >= 2048) BANNED.delete(BANNED.values().next().value);
+  BANNED.add(ip);
+  try {
+    const res = await fetch(
+      `https://api.cloudflare.com/client/v4/zones/${env.CF_ZONE_ID}/firewall/access_rules/rules`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${env.CF_BLOCK_TOKEN}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          mode: "block",
+          configuration: {
+            target: ip.includes(":") ? "ip6" : "ip",
+            value: ip,
+          },
+          notes: `citrine tripwire: ${path.slice(0, 200)}`,
+        }),
+      },
+    );
+    if (!res.ok) {
+      const data = await res.json().catch(() => null);
+      if (!data?.errors?.some((e) => e.code === 10009)) {
+        BANNED.delete(ip);
+        console.error("tripwire block failed", res.status, JSON.stringify(data?.errors ?? []));
+      }
+    }
+  } catch (err) {
+    BANNED.delete(ip);
+    console.error("tripwire block error", String(err));
+  }
+};
+
 const visit = (request, response) => {
   const url = new URL(request.url);
   const { cf = {}, headers } = request;
@@ -128,7 +198,15 @@ const visit = (request, response) => {
 };
 
 export default {
-  async fetch(request) {
+  async fetch(request, env, ctx) {
+    const path = normalizePath(new URL(request.url).pathname);
+    if (isTripwire(path)) {
+      const ip = request.headers.get("cf-connecting-ip");
+      if (ip && env?.CF_ZONE_ID && env?.CF_BLOCK_TOKEN) {
+        ctx.waitUntil(blockIp(ip, path, env));
+      }
+      return new Response("Forbidden", { status: 403 });
+    }
     if (BAD.has(request.cf?.asn)) {
       return new Response("Forbidden", { status: 403 });
     }

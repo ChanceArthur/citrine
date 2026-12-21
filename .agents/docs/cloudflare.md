@@ -12,6 +12,7 @@ Servers deploy `cloudflare/` to their own zone via `citrine-cloudflare` (boot, h
 
 - **Worker-less `_astro/*` bypass routes exist only in the Cloudflare dashboard;** deploy leaves non-Worker route patterns alone.
 - **`msg: "visit"` log shape is coupled to `dashboard/probe_visits.go`.** Never log query strings.
+- **Tripwires ban the client IP via Zone IP Access Rules** using `CF_ZONE_ID` (`plain_text`) and `CF_BLOCK_TOKEN` (`secret_text`, bound from `CF_WORKERS_TOKEN` on deploy); `CF_WORKERS_TOKEN` needs `Zone Firewall Services Edit`. `citrine-cloudflare` prunes `citrine tripwire:` rules older than 30 days on each run.
 
 ## WAF rules
 

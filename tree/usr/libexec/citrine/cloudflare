@@ -39,15 +39,23 @@ deploy_worker() {
   local date want zone name account routes pattern body id script sub_code
   date=$(sed -n 's/.*compatibilityDate:[[:space:]]*["'\'']\([0-9]\{4\}-[0-9]\{2\}-[0-9]\{2\}\)["'\''].*/\1/p' "$src/cloudflare.config.ts" | head -n 1)
   [ -n "$date" ] || die "no compatibilityDate in $src/cloudflare.config.ts"
-  want=$(cat "$file" <(echo "$date $CF_ZONE_ID $path") | sha256sum | cut -d' ' -f1)
+  want=$(cat "$file" <(printf '%s\n%s\n' "$date $CF_ZONE_ID $path" "$CF_WORKERS_TOKEN") | sha256sum | cut -d' ' -f1)
   [ "$want" = "$(cat "$deployed" 2>/dev/null)" ] && return 0
 
   zone=$(cf "$api/zones/$CF_ZONE_ID")
   name=$(jq -er '.result.name // empty' <<<"$zone") || die "Cloudflare returned no zone name for $CF_ZONE_ID"
   account=$(jq -er '.result.account.id // empty' <<<"$zone") || die "Cloudflare returned no account id for $CF_ZONE_ID"
 
-  jq -n --arg main "$main" --arg date "$date" \
-    '{main_module: $main, compatibility_date: $date, observability: {enabled: true}}' >"$work/metadata.json"
+  CF_WORKERS_TOKEN="$CF_WORKERS_TOKEN" jq -n --arg main "$main" --arg date "$date" --arg zone "$CF_ZONE_ID" \
+    '{
+      main_module: $main,
+      compatibility_date: $date,
+      observability: {enabled: true},
+      bindings: [
+        {type: "plain_text", name: "CF_ZONE_ID", text: $zone},
+        {type: "secret_text", name: "CF_BLOCK_TOKEN", text: env.CF_WORKERS_TOKEN}
+      ]
+    }' >"$work/metadata.json"
 
   log "deploying $worker to $name"
   cf -X PUT "$api/accounts/$account/workers/scripts/$worker" \
@@ -260,5 +268,42 @@ deploy_waf() {
   log "the WAF rules are live"
 }
 
+prune_tripwires() {
+  local ttl=$((30 * 86400)) page=1 pages=1 code id removed=0
+  local -a ids=() page_ids=()
+  while ((page <= pages)); do
+    code=$(curl -sS --connect-timeout 15 --max-time 60 -o "$work/access.json" -w '%{http_code}' -H @"$work/auth" \
+      "$api/zones/$CF_ZONE_ID/firewall/access_rules/rules?mode=block&notes=citrine%20tripwire:&per_page=100&page=$page")
+    case $code in
+      200) ;;
+      403)
+        log "skipping tripwire cleanup (HTTP 403): CF_WORKERS_TOKEN needs Firewall Services Edit on the zone"
+        return 0
+        ;;
+      *)
+        { jq -r '.errors[]?.message' "$work/access.json" 2>/dev/null || true; } | sed 's/^/cloudflare: /' >&2
+        die "couldn't list IP access rules (HTTP $code)"
+        ;;
+    esac
+    mapfile -t page_ids < <(jq -r --argjson ttl "$ttl" '
+      .result[]?
+      | select(.mode == "block" and ((.notes // "") | startswith("citrine tripwire:")))
+      | select(((.created_on // "") | sub("\\.[0-9]+Z$"; "Z") | try fromdateiso8601 catch now) < (now - $ttl))
+      | .id // empty' "$work/access.json")
+    ids+=("${page_ids[@]+"${page_ids[@]}"}")
+    pages=$(jq -r '.result_info.total_pages // 1' "$work/access.json")
+    [[ $pages =~ ^[0-9]+$ ]] || pages=1
+    page=$((page + 1))
+  done
+  for id in "${ids[@]+"${ids[@]}"}"; do
+    cf -X DELETE "$api/zones/$CF_ZONE_ID/firewall/access_rules/rules/$id" >/dev/null
+    removed=$((removed + 1))
+  done
+  if ((removed > 0)); then
+    log "unbanned $removed expired tripwire IP(s)"
+  fi
+}
+
 deploy_worker citrine-shield index.js '/*' shield-deployed
 deploy_waf
+prune_tripwires
