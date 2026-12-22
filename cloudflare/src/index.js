@@ -117,6 +117,7 @@ const TRIPWIRES = [
   /(?:^|\/)vendor\/phpunit(?:\/|$)/,
   /(?:^|\/)cgi-bin(?:\/|$)/,
   /(?:^|\/)(?:web\.config|appsettings(?:\.[^/]+)?\.json|database\.ya?ml|secrets\.(?:ya?ml|json)|credentials\.json|docker-compose\.ya?ml)$/,
+  /(?:^|\/)(?:\.vite\/manifest|asset-manifest|firebase-config|env|config)\.json$/,
   /(?:^|\/)(?:config|configuration|settings|local_settings)\.(?:php|bak|old|inc|yml|yaml|ini)$/,
   /(?:^|\/)(?:backup|dump|db|database|site|www)\.(?:sql|zip|tar\.gz|tgz|bak|gz)$/,
   /^\/(?:server-status|server-info|actuator(?:\/|$)|_profiler(?:\/|$)|telescope\/requests|debug\/default\/view|boaform\/|hnap1(?:\/|$)|autodiscover\/autodiscover\.xml)/,
