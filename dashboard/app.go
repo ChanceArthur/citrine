@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -69,6 +70,7 @@ type (
 	shellDone struct {
 		err  error
 		into string
+		agy  bool
 	}
 	unlocked struct {
 		err  error
@@ -550,6 +552,17 @@ func (a *app) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return a, tea.Batch(msg.then, a.schedule(true))
 
 	case shellDone:
+		if msg.agy {
+			if msg.err != nil {
+				var exit *exec.ExitError
+				if errors.As(msg.err, &exit) && exit.ExitCode() > 128 && exit.ExitCode() <= 192 {
+					a.notify(lvWarn, "Antigravity ended")
+				} else {
+					a.notify(lvBad, "Antigravity failed: "+errText(msg.err))
+				}
+			}
+			return a, a.schedule(true)
+		}
 		if msg.into != "" && msg.err != nil {
 			var exit *exec.ExitError
 			if errors.As(msg.err, &exit) {
@@ -664,6 +677,8 @@ func (a *app) keyPress(msg tea.KeyPressMsg) tea.Cmd {
 		return nil
 	case key.Matches(msg, kShell):
 		return a.shell()
+	case key.Matches(msg, kAgy):
+		return a.agy()
 	case key.Matches(msg, kRefresh):
 		a.notify(lvNone, "refreshing")
 		return a.schedule(true)
@@ -828,9 +843,38 @@ func (a *app) shell() tea.Cmd {
 	return a.terminal(exec.Command(sh), "a shell on "+a.host, "")
 }
 
+func agyInstalled() bool {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return false
+	}
+	st, err := os.Stat(filepath.Join(home, ".local", "bin", "agy"))
+	return err == nil && !st.IsDir() && st.Mode()&0o111 != 0
+}
+
+func (a *app) agy() tea.Cmd {
+	if agyInstalled() {
+		return a.runAgy()
+	}
+	return a.confirm(
+		"Install Antigravity?",
+		"Downloads agy into ~/.local/bin and starts it in auto mode. Future runs start immediately and self-update.",
+		"Install", false, a.runAgy(),
+	)
+}
+
+func (a *app) runAgy() tea.Cmd {
+	bin := "/usr/bin/agy"
+	if _, err := os.Stat(bin); err != nil {
+		bin = "agy"
+	}
+	banner := "\n" + a.t.wordmark() + a.t.dim("  Antigravity on "+a.host+" — exit returns to the dashboard") + "\n\n"
+	return tea.Exec(&shellCmd{cmd: exec.Command(bin), banner: banner}, func(err error) tea.Msg { return shellDone{err: err, agy: true} })
+}
+
 func (a *app) terminal(cmd *exec.Cmd, where, into string) tea.Cmd {
 	banner := "\n" + a.t.wordmark() + a.t.dim("  "+where+" — exit returns to the dashboard") + "\n\n"
-	return tea.Exec(&shellCmd{cmd: cmd, banner: banner}, func(err error) tea.Msg { return shellDone{err, into} })
+	return tea.Exec(&shellCmd{cmd: cmd, banner: banner}, func(err error) tea.Msg { return shellDone{err: err, into: into} })
 }
 
 func (a *app) View() tea.View {
@@ -1160,11 +1204,12 @@ func (a *app) helpView() string {
 		row("↑↓ pgup/pgdn", "move and scroll"),
 		row("t", "tasks and their logs"),
 		row("!", "a shell — exit comes back"),
+		row("A", "Antigravity — exit comes back"),
 		row("ctrl+r", "refresh now"),
 		row("U", "unlock sudo"),
 		row("q", a.quitKey().Help().Desc),
 	}
-	global := map[string]bool{kNext.Help().Key: true, kTasks.Help().Key: true, kShell.Help().Key: true}
+	global := map[string]bool{kNext.Help().Key: true, kTasks.Help().Key: true, kShell.Help().Key: true, kAgy.Help().Key: true}
 	own := []string{t.heading(a.active().title())}
 	for _, b := range a.active().keys(a) {
 		if !global[b.Help().Key] {

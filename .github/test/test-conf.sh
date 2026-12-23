@@ -254,4 +254,36 @@ echo yes | PATH="$T/bin:$PATH" bash "$T/restore-db" r2 >"$T/out" 2>&1
 rc=$?
 want "a restore that works starts them once" '[ $rc = 0 ] && [ "$(grep -c "^systemctl --user start .*client.service" "$T/calls")" = 1 ]'
 
+mkdir -p "$T/agy-home" "$T/agy-bin"
+cat >"$T/agy-bin/curl" <<EOF
+#!/bin/bash
+echo "curl \$*" >>"$T/calls"
+[ ! -e "$T/curl-fails" ] || exit 22
+cat <<'SCRIPT'
+#!/bin/bash
+mkdir -p "\$HOME/.local/bin"
+cat >"\$HOME/.local/bin/agy" <<'BIN'
+#!/bin/bash
+echo "agy \$*" >>"$T/calls"
+BIN
+chmod +x "\$HOME/.local/bin/agy"
+SCRIPT
+EOF
+chmod +x "$T/agy-bin/curl"
+: >"$T/calls"
+touch "$T/curl-fails"
+HOME="$T/agy-home" PATH="$T/agy-bin:$PATH" bash "$repo/tree/usr/bin/agy" --version >"$T/out" 2>&1
+rc=$?
+want "a failed agy install leaves no settings behind" '[ $rc != 0 ] && [ ! -e "$T/agy-home/.gemini/antigravity-cli/settings.json" ]'
+rm "$T/curl-fails"
+: >"$T/calls"
+HOME="$T/agy-home" PATH="$T/agy-bin:$PATH" bash "$repo/tree/usr/bin/agy" -p "hello world" >"$T/out" 2>&1
+rc=$?
+want "first agy run installs it, seeds auto mode with 0600, and forwards args" '[ $rc = 0 ] && [ -x "$T/agy-home/.local/bin/agy" ] && [ "$(stat -c %a "$T/agy-home/.gemini/antigravity-cli/settings.json" 2>/dev/null || stat -f %Lp "$T/agy-home/.gemini/antigravity-cli/settings.json")" = 600 ] && grep -q "\"agentMode\": \"auto\"" "$T/agy-home/.gemini/antigravity-cli/settings.json" && grep -qx "agy -p hello world" "$T/calls"'
+printf '{"agentMode":"plan"}\n' >"$T/agy-home/.gemini/antigravity-cli/settings.json"
+: >"$T/calls"
+HOME="$T/agy-home" PATH="$T/agy-bin:$PATH" bash "$repo/tree/usr/bin/agy" --continue >"$T/out" 2>&1
+rc=$?
+want "later agy runs skip curl and preserve user settings" '[ $rc = 0 ] && ! grep -q "^curl " "$T/calls" && grep -qx "agy --continue" "$T/calls" && grep -q "\"plan\"" "$T/agy-home/.gemini/antigravity-cli/settings.json"'
+
 [ "$fails" = 0 ] && echo "conf: all passed" || { echo "conf: $fails failed"; exit 1; }

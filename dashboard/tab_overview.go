@@ -20,7 +20,7 @@ func (overviewTab) needs() []kind {
 }
 
 func (overviewTab) keys(*app) []key.Binding {
-	return []key.Binding{kNext, kTasks, kShell}
+	return []key.Binding{kNext, kTasks, kShell, kAgy}
 }
 
 func (overviewTab) key(*app, tea.KeyPressMsg) tea.Cmd { return nil }

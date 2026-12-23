@@ -31,7 +31,7 @@ COPY cloudflare/src/index.js /usr/share/citrine/cloudflare/src/
 COPY cloudflare/cloudflare.config.ts /usr/share/citrine/cloudflare/
 COPY cloudflare/waf/ /usr/share/citrine/cloudflare/waf/
 
-RUN chmod 0755 /usr/bin/deploy /usr/bin/citrine-app /usr/libexec/citrine/* \
+RUN chmod 0755 /usr/bin/agy /usr/bin/deploy /usr/bin/citrine-app /usr/libexec/citrine/* \
   && chmod 0644 /usr/libexec/citrine/common \
   && chmod 0440 /etc/sudoers.d/citrine
 

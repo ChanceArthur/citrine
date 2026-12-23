@@ -10,6 +10,7 @@ var (
 	kQuit    = bind("q", "quit", "q", "ctrl+c")
 	kHelp    = bind("?", "help", "?")
 	kShell   = bind("!", "shell", "!")
+	kAgy     = bind("A", "Antigravity", "A")
 	kTasks   = bind("t", "tasks", "t")
 	kRefresh = bind("ctrl+r", "refresh", "ctrl+r", "f5")
 	kNext    = bind("→/tab", "next tab", "right", "l", "tab")

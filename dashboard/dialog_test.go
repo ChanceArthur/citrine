@@ -1,6 +1,9 @@
 package main
 
 import (
+	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -54,5 +57,40 @@ func TestDialogOpenedFromOnOKStaysOpen(t *testing.T) {
 	pump(a, a.updateDialog(tea.KeyPressMsg{Code: tea.KeyEnter}))
 	if val != "ghp_new" || a.dlg != nil {
 		t.Fatalf("second dialog: val %q, still open %v", val, a.dlg != nil)
+	}
+}
+
+func TestAgyHotkeyConfirmsBeforeInstallAndRunsOnceInstalled(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+
+	a := newApp(config{}, false)
+	a.w, a.h = 100, 40
+
+	a.keyPress(tea.KeyPressMsg{Code: 'A', Text: "A"})
+	if a.dlg == nil {
+		t.Fatal("expected install confirmation dialog when agy is not installed")
+	}
+	a.dlg = nil
+
+	binDir := filepath.Join(home, ".local", "bin")
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(binDir, "agy"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	cmd := a.keyPress(tea.KeyPressMsg{Code: 'A', Text: "A"})
+	if a.dlg != nil {
+		t.Fatal("unexpected confirmation dialog once agy is installed")
+	}
+	if cmd == nil {
+		t.Fatal("expected exec command when agy is installed")
+	}
+
+	a.Update(shellDone{agy: true, err: errors.New("exit status 22")})
+	if a.toast.lv != lvBad {
+		t.Fatalf("expected error toast on agy failure, got level %v (%q)", a.toast.lv, a.toast.text)
 	}
 }
