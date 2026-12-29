@@ -6,9 +6,10 @@ delete table inet citrine
 table inet citrine {
 	chain output {
 		type filter hook output priority filter; policy accept;
+		oifname "lo" tcp dport 7143 ct state new meta skuid != 0 reject
 		meta skuid != $user_uids accept
-		ct state != new accept
-		oifname "lo" tcp dport { 22, 139, 445 } reject
+		ct state established,related accept
+		oifname "lo" tcp dport $lo_ports reject
 		ip daddr 100.64.0.0/10 reject
 		ip6 daddr fd7a:115c:a1e0::/48 reject
 	}

@@ -510,10 +510,12 @@ func (m *setupModel) press(k tea.KeyPressMsg) tea.Cmd {
 func (m *setupModel) body() string {
 	t := m.t
 	if m.done {
+		name := m.tailnetName()
 		return t.bold("Setup is done.") + "\n\n" +
 			"This machine has closed SSH on your network, and is starting your site.\n" +
 			"From now on, reach it over your tailnet:\n\n  " +
-			t.accent(fmt.Sprintf("ssh %s@%s", m.st["USER"], m.tailnetName())) + "\n\n" +
+			t.accent("https://"+name) + "  " + t.dim("dashboard") + "\n  " +
+			t.accent(fmt.Sprintf("ssh %s@%s", m.st["USER"], name)) + "  " + t.dim("shell") + "\n\n" +
 			t.dim("Press any key to disconnect.")
 	}
 	if m.st == nil {

@@ -115,12 +115,12 @@ type query struct {
 }
 
 func (q query) args(follow bool) []string {
-	args := []string{"journalctl", "-o", "json", "--output-fields=MESSAGE,PRIORITY,CONTAINER_NAME,SYSLOG_IDENTIFIER,_COMM", "--no-pager"}
+	args := []string{sysBin("journalctl"), "-o", "json", "--output-fields=MESSAGE,PRIORITY,CONTAINER_NAME,SYSLOG_IDENTIFIER,_COMM", "--no-pager"}
 	if q.user {
 		args = append(args, "--user")
 	}
 	if q.unit != "" {
-		args = append(args, "-u", q.unit)
+		args = append(args, "--unit="+q.unit)
 	}
 	if q.prio > 0 && q.prio < 7 && !q.user && q.unit != "" {
 		args = append(args, "-p", strconv.Itoa(q.prio))

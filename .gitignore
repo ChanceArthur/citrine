@@ -1,2 +1,5 @@
 .cloudflare/
 .DS_Store
+dashboard/web/node_modules/
+dashboard/web/dist/*
+!dashboard/web/dist/.gitkeep

@@ -158,7 +158,9 @@ want "a new value replaces the old, once" '[ "$(value SITE_TOKEN)" = new ] && [ 
 reset
 runin 'SITE_TOKEN=kept
 UNDECLARED=top-secret-value' set
-want "refuses a key nothing declares, and writes nothing" '[ $rc != 0 ] && [ ! -e "$T/etc/secrets.env" ] && grep -q UNDECLARED "$T/out" && ! grep -q top-secret-value "$T/out"'
+want "refuses a key nothing declares by line number without echoing it or the value" '[ $rc != 0 ] && [ ! -e "$T/etc/secrets.env" ] && grep -q "line 2" "$T/out" && ! grep -q UNDECLARED "$T/out" && ! grep -q top-secret-value "$T/out"'
+runin 'AKIAIOSFODNN7EXAMPLE==' set
+want "an uppercase token ending in = isn't echoed in the error" '[ $rc != 0 ] && grep -q "line 1" "$T/out" && ! grep -q AKIAIOSFODNN7EXAMPLE "$T/out"'
 runin 'just-a-pasted-secret' set
 want "a line that isn't KEY=value is named by number, not printed" '[ $rc != 0 ] && grep -q "line 1" "$T/out" && ! grep -q just-a-pasted-secret "$T/out"'
 runin 'lower=abc' set

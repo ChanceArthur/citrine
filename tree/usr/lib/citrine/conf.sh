@@ -6,7 +6,7 @@
 
 conf_defaults=/usr/lib/citrine/defaults.conf
 conf_secrets=/usr/lib/citrine/secrets.conf
-conf_keys=" REGISTRY BUILD DATABASES BACKUP_PATHS BACKUP_DRIVE_PATHS BACKUP_EXCLUDE SERVE SERVE_TCP "
+conf_keys=" REGISTRY BUILD DATABASES BACKUP_PATHS BACKUP_DRIVE_PATHS BACKUP_EXCLUDE SERVE SERVE_TCP DASHBOARD_SERVE "
 
 conf_key() { [[ $conf_keys == *" $1 "* ]]; }
 
@@ -26,7 +26,19 @@ conf_fits() {
   case $1 in
     REGISTRY) re='^[a-z0-9][a-z0-9.-]*(:[0-9]+)?(/[a-z0-9][a-z0-9._-]*)*$' ;;
     DATABASES) re="^$word=$word( +$word=$word)*\$" ;;
-    SERVE | SERVE_TCP) re='^[0-9]+=[0-9]+( +[0-9]+=[0-9]+)*$' ;;
+    SERVE | SERVE_TCP)
+      re='^[1-9][0-9]*=[1-9][0-9]*( +[1-9][0-9]*=[1-9][0-9]*)*$'
+      [[ $2 =~ $re ]] || return 1
+      local pair ext target
+      for pair in $2; do
+        ext=${pair%%=*}
+        target=${pair#*=}
+        [ "$ext" -le 65535 ] && [ "$target" -le 65535 ] || return 1
+        case $target in 22 | 139 | 445 | 7143) return 1 ;; esac
+      done
+      return 0
+      ;;
+    DASHBOARD_SERVE) re='^(yes|no)$' ;;
     BUILD)
       re="^$word=(\\.|$path)( +$word=(\\.|$path))*\$"
       [[ $2 =~ $re ]] || return 1
@@ -58,6 +70,8 @@ conf_problem() {
     conf_fits "$1" "$2" && return 0
     case $1 in
       BUILD) echo "BUILD doesn't fit: name=folder pairs, each a plain word and a folder inside the repository" ;;
+      SERVE | SERVE_TCP) echo "$1 wants <port>=<port> (1-65535, not targeting ports 22, 139, 445, or 7143)" ;;
+      DASHBOARD_SERVE) echo "DASHBOARD_SERVE wants yes or no" ;;
       *) echo "$1 doesn't fit: its paths stay inside the pool, and its names are plain words" ;;
     esac
     return 0

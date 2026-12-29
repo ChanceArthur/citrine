@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"path/filepath"
@@ -32,7 +33,7 @@ type ostreeStatus struct {
 }
 
 func rpmOstreeStatus() (ostreeStatus, error) {
-	b, err := run(30*time.Second, "rpm-ostree", "status", "--json")
+	b, err := run(30*time.Second, sysBin("rpm-ostree"), "status", "--json")
 	if err != nil {
 		return ostreeStatus{}, err
 	}
@@ -165,7 +166,11 @@ func shortDigest(d string) string {
 var versionRe = regexp.MustCompile(`^\d{2}\.\d{2}\.\d{2}\.\d{4}$`)
 
 func listVersions(repo string) ([]string, error) {
-	b, err := run(45*time.Second, "skopeo", "list-tags", "--", "docker://"+repo)
+	return listVersionsCtx(context.Background(), repo)
+}
+
+func listVersionsCtx(ctx context.Context, repo string) ([]string, error) {
+	b, err := runCtx(ctx, 45*time.Second, sysBin("skopeo"), "list-tags", "--", "docker://"+repo)
 	if err != nil {
 		return nil, err
 	}

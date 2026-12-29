@@ -24,14 +24,16 @@ trap 'rm -rf "$work"' EXIT
 dump_of() {
   local f
   for f in "$work/var/lib/citrine/dumps/citrine-$1.sql" "$work/var/tmp/citrine-$1.sql"; do
-    [ ! -s "$f" ] || { echo "$f" && return; }
+    [ -f "$f" ] && [ ! -L "$f" ] && [ -s "$f" ] && { echo "$f" && return; }
   done
   return 1
 }
 
 restic restore latest --tag db --target "$work"
+[ -z "$(find "$work" -type l -print -quit)" ] || die "the newest db snapshot holds a symlink"
 for db in $DATABASES; do
-  dump_of "${db%%=*}" >/dev/null || die "the newest db snapshot holds no ${db%%=*} dump"
+  dump=$(dump_of "${db%%=*}") || die "the newest db snapshot holds no ${db%%=*} dump"
+  grep -q '^-- PostgreSQL database dump complete' "$dump" || die "the ${db%%=*} dump is incomplete"
 done
 
 read -ra clients <<<"$(db_clients)"

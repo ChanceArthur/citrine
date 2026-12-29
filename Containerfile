@@ -1,8 +1,16 @@
+FROM docker.io/library/node:24-alpine AS dashboard-web
+WORKDIR /os/dashboard/web
+COPY dashboard/web/package.json dashboard/web/package-lock.json ./
+RUN npm ci
+COPY dashboard/web/ ./
+RUN npm run build
+
 FROM docker.io/library/golang:1 AS dashboard
 WORKDIR /os/dashboard
 COPY dashboard/go.mod dashboard/go.sum ./
 RUN go mod download
 COPY dashboard/ ./
+COPY --from=dashboard-web /os/dashboard/web/dist ./web/dist
 RUN go vet ./... \
   && test -z "$(gofmt -l .)" \
   && go test ./... \
@@ -50,6 +58,7 @@ RUN systemctl enable \
       citrine-pool-heal.service \
       citrine-setup.service \
       citrine-first-boot.service \
+      citrine-dashboard-serve.service \
       citrine-site.service \
       citrine-site-poll.timer \
       citrine-cloudflare.service \
@@ -62,5 +71,5 @@ RUN systemctl enable \
       firewalld.service \
       rpm-ostreed-automatic.timer \
   && systemctl mask zincati.service \
-  && systemctl --global enable citrine-visits.service \
+  && systemctl --global enable citrine-visits.service citrine-dashboard.service \
   && bootc container lint

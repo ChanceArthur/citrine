@@ -1,0 +1,20 @@
+[Unit]
+Description=Expose the Citrine web dashboard on the tailnet
+After=network-online.target tailscaled.service citrine-pool.service
+Wants=network-online.target tailscaled.service
+ConditionPathExists=/var/lib/citrine/first-boot.done
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/libexec/citrine/dashboard-serve
+ProtectSystem=strict
+ReadWritePaths=/var/lib/citrine
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

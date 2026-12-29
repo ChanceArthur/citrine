@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
@@ -199,7 +200,7 @@ func (p psEntry) name() string {
 }
 
 func podmanPS() (map[string]psEntry, error) {
-	b, err := run(15*time.Second, "podman", "ps", "--all", "--format", "json")
+	b, err := run(15*time.Second, sysBin("podman"), "ps", "--all", "--format", "json")
 	if err != nil {
 		return nil, err
 	}
@@ -226,7 +227,7 @@ type ctrStats struct {
 }
 
 func podmanStats() (map[string]ctrStats, error) {
-	b, err := run(20*time.Second, "podman", "stats", "--no-stream", "--format", "json")
+	b, err := run(20*time.Second, sysBin("podman"), "stats", "--no-stream", "--format", "json")
 	if err != nil {
 		return nil, err
 	}
@@ -296,7 +297,7 @@ type imageInfo struct {
 }
 
 func podmanImages() (map[string]imageInfo, error) {
-	b, err := run(20*time.Second, "podman", "images", "--format", "json")
+	b, err := run(20*time.Second, sysBin("podman"), "images", "--format", "json")
 	if err != nil {
 		return nil, err
 	}
@@ -340,8 +341,8 @@ func hasTag(images map[string]imageInfo, ref string) bool {
 	return false
 }
 
-func podmanPending() (map[string]string, error) {
-	b, err := run(2*time.Minute, "podman", "auto-update", "--dry-run", "--format", "json")
+func podmanPendingCtx(ctx context.Context) (map[string]string, error) {
+	b, err := runCtx(ctx, 2*time.Minute, sysBin("podman"), "auto-update", "--dry-run", "--format", "json")
 	if err != nil {
 		return nil, err
 	}
@@ -349,13 +350,20 @@ func podmanPending() (map[string]string, error) {
 }
 
 func readPending(dir string) (map[string]string, error) {
-	out, err := podmanPending()
+	return readPendingCtx(context.Background(), dir)
+}
+
+func readPendingCtx(ctx context.Context, dir string) (map[string]string, error) {
+	out, err := podmanPendingCtx(ctx)
 	if err != nil {
 		return nil, err
 	}
 	qs, _ := readQuadlets(dir)
 	checked := map[string]string{}
 	for _, q := range qs {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		if q.autoUpdate != "" || strings.Contains(q.image, "@") || strings.HasPrefix(q.image, "localhost/") {
 			continue
 		}
@@ -365,12 +373,12 @@ func readPending(dir string) (map[string]string, error) {
 			}
 			continue
 		}
-		raw, err := run(30*time.Second, "skopeo", "inspect", "--raw", "--", "docker://"+q.image)
+		raw, err := runCtx(ctx, 30*time.Second, sysBin("skopeo"), "inspect", "--raw", "--", "docker://"+q.image)
 		if err != nil {
 			checked[q.image] = ""
 			continue
 		}
-		b, err := run(10*time.Second, "podman", "image", "inspect", "--format", "{{json .RepoDigests}}", "--", q.image)
+		b, err := runCtx(ctx, 10*time.Second, sysBin("podman"), "image", "inspect", "--format", "{{json .RepoDigests}}", "--", q.image)
 		if err != nil {
 			checked[q.image] = ""
 			continue

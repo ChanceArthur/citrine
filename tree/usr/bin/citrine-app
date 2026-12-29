@@ -14,8 +14,21 @@ envdir=/etc/citrine/env
 word='^[a-z0-9][a-z0-9-]*$'
 envname='^[a-z0-9][a-z0-9.-]*$'
 path='^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$'
+image_re='^[A-Za-z0-9][A-Za-z0-9./_:@-]*$'
+unit_re='^[a-z0-9][a-z0-9-]*\.(container|network|volume)$'
 
 shopt -s nullglob
+
+dir=
+stage=
+gen=
+resolved=
+preview_cleanup=
+preview_image=
+preview_had=0
+preview_prev_id=
+preview_before_ids=
+preview_pulled_id=
 
 die() {
   printf 'citrine: %s\n' "$*" | cat -v >&2
@@ -24,32 +37,241 @@ die() {
 
 field() { sed -n "s/^$2=//p" "$1" | tail -n 1; }
 
+unit_field() {
+  sed -n -E "s/^[[:space:]]*${2}[[:space:]]*=[[:space:]]*//p" "$1" | sed -E 's/[[:space:]]+$//' | tail -n 1
+}
+
 needs_root() { [ "$(id -u)" = 0 ] || die "citrine-app $1 needs root"; }
 
+repo_of() {
+  local r=${1%%@*}
+  local last=${r##*/}
+  [[ $last != *:* ]] || r=${r%:*}
+  printf '%s\n' "$r"
+}
+
+resolve_image() {
+  local image=$1 base dig line found=''
+  base=$(repo_of "$image")
+  while IFS= read -r line; do
+    [[ $line =~ ^[^[:space:]@]+@sha256:[0-9a-f]{64}$ ]] || continue
+    if [ "${line%%@*}" = "$base" ] || [[ ${line%%@*} == */"$base" ]]; then
+      printf '%s\n' "$line"
+      return 0
+    fi
+    [ -n "$found" ] || found=$line
+  done < <(as_user podman image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' -- "$image" 2>/dev/null || true)
+  if [ -n "$found" ]; then
+    printf '%s\n' "$found"
+    return 0
+  fi
+  dig=$(as_user podman image inspect --format '{{.Digest}}' -- "$image" 2>/dev/null || true)
+  if [[ $dig =~ ^sha256:[0-9a-f]{64}$ ]]; then
+    printf '%s@%s\n' "$base" "$dig"
+    return 0
+  fi
+  if [[ $image =~ @sha256:[0-9a-f]{64}$ ]]; then
+    printf '%s@%s\n' "$base" "${image##*@}"
+    return 0
+  fi
+  return 1
+}
+
+cleanup() {
+  if [ -n "$preview_cleanup" ]; then
+    if [ "$preview_had" = 0 ]; then
+      if [ -z "$preview_pulled_id" ] || ! printf '%s\n' "$preview_before_ids" | grep -qxF "$preview_pulled_id"; then
+        as_user podman rmi -- "$preview_image" >/dev/null 2>&1 || true
+      elif [[ $preview_image != *@* ]]; then
+        as_user podman untag "$preview_image" "$preview_image" >/dev/null 2>&1 || true
+      fi
+    elif [ -n "$preview_prev_id" ] && [ -n "$preview_pulled_id" ] && [ "$preview_pulled_id" != "$preview_prev_id" ]; then
+      if [[ $preview_image != *@* ]]; then
+        as_user podman tag "$preview_prev_id" "$preview_image" >/dev/null 2>&1 || true
+      fi
+      if ! printf '%s\n' "$preview_before_ids" | grep -qxF "$preview_pulled_id"; then
+        as_user podman rmi -- "$preview_pulled_id" >/dev/null 2>&1 || true
+      fi
+    fi
+  fi
+  [ -z "$dir" ] || rm -rf "$dir"
+  [ -z "$stage" ] || rm -rf "$stage"
+  [ -z "$gen" ] || rm -rf "$gen"
+}
+
 fetch() {
-  local image=$1 id
-  [[ $image =~ ^[A-Za-z0-9][A-Za-z0-9./_:@-]*$ ]] || die "$image isn't an image reference"
+  local image=$1 mode=${2:-} id
+  [[ $image =~ $image_re ]] || die "$image isn't an image reference"
   dir=$(mktemp -d /var/tmp/citrine-app.XXXXXX)
   stage=$dir
-  trap 'rm -rf "$dir" "$stage"' EXIT
+  trap cleanup EXIT
   if [ "$(id -u)" = 0 ]; then
     stage=$(mktemp -d /var/tmp/citrine-app.XXXXXX)
     chown "$USER_UID" "$stage"
   fi
 
+  if [ "$mode" = preview ]; then
+    preview_image=$image
+    preview_before_ids=$(as_user podman images -q --no-trunc 2>/dev/null || true)
+    if as_user podman image exists -- "$image" 2>/dev/null; then
+      preview_had=1
+      preview_prev_id=$(as_user podman image inspect --format '{{.Id}}' -- "$image" 2>/dev/null || true)
+    fi
+  fi
+
   as_user podman pull -q "$image" >/dev/null
+  if [ "$mode" = preview ]; then
+    preview_cleanup=1
+    preview_pulled_id=$(as_user podman image inspect --format '{{.Id}}' -- "$image" 2>/dev/null || true)
+  fi
+  resolved=$(resolve_image "$image" || true)
+
   id=$(as_user podman create "$image")
   if ! as_user podman cp "$id:$bundle/." "$stage/"; then
     as_user podman rm "$id" >/dev/null
     die "$image carries no $bundle"
   fi
   as_user podman rm "$id" >/dev/null
-  [ "$stage" = "$dir" ] || cp -R "$stage/." "$dir/"
+  [ "$stage" = "$dir" ] || cp -RP "$stage/." "$dir/"
   check
 }
 
+check_unit() {
+  local f=$1 p=${1##*/} kind=${1##*.} section='' line key val n=0
+  local has_container=0 has_image=0 host_port ctr_port vol_src vol_rest vol_opts pool_rel
+  while IFS= read -r line || [ -n "$line" ]; do
+    n=$((n + 1))
+    line=${line%$'\r'}
+    line=${line#"${line%%[![:space:]]*}"}
+    line=${line%"${line##*[![:space:]]}"}
+    case $line in '' | '#'*) continue ;; ';'*) continue ;; esac
+    [[ $line != *\\ ]] || die "units/$p:$n can't use line continuations"
+    if [[ $line =~ ^\[([A-Za-z0-9-]+)\]$ ]]; then
+      section=${BASH_REMATCH[1]}
+      case "$kind:$section" in
+        container:Container) has_container=1 ;;
+        container:Unit | container:Service | container:Install) ;;
+        network:Unit | network:Network | network:Install) ;;
+        volume:Unit | volume:Volume | volume:Install) ;;
+        *) die "units/$p:$n: section [$section] isn't allowed" ;;
+      esac
+      continue
+    fi
+    [ -n "$section" ] || die "units/$p:$n isn't inside a section"
+    [[ $line == *=* ]] || die "units/$p:$n isn't Key=Value"
+    key=${line%%=*}
+    val=${line#*=}
+    key=${key%"${key##*[![:space:]]}"}
+    val=${val#"${val%%[![:space:]]*}"}
+    case "$section:$key" in
+      Unit:Description | Unit:Documentation | Unit:StartLimitIntervalSec | Unit:StartLimitBurst) ;;
+      Unit:After | Unit:Before | Unit:Wants | Unit:Requires | Unit:BindsTo | Unit:PartOf | Unit:Requisite)
+        [[ $val =~ ^[A-Za-z0-9_.@-]+( +[A-Za-z0-9_.@-]+)*$ ]] ||
+          die "units/$p:$n: invalid $key=$val"
+        ;;
+      Service:Restart | Service:RestartSec | Service:TimeoutStartSec | Service:TimeoutStopSec | Service:MemoryMax | Service:MemoryHigh | Service:CPUQuota | Service:TasksMax | Service:OOMScoreAdjust | Service:KillSignal | Service:KillMode | Service:SyslogIdentifier) ;;
+      Install:WantedBy)
+        [[ $val =~ ^(default|multi-user)\.target( +(default|multi-user)\.target)*$ ]] ||
+          die "units/$p:$n: WantedBy=$val isn't allowed"
+        ;;
+      Container:Image)
+        [[ $val =~ ^[A-Za-z0-9][A-Za-z0-9./_:-]*(@sha256:[0-9a-f]{64})?$ ]] ||
+          die "units/$p:$n: invalid Image=$val"
+        has_image=1
+        ;;
+      Container:ContainerName)
+        [[ $val =~ ^${name}(-[a-z0-9-]+)?$ ]] ||
+          die "units/$p:$n: ContainerName must match $name or $name-<suffix>"
+        ;;
+      Container:AutoUpdate)
+        [[ $val =~ ^(registry|local)$ ]] || die "units/$p:$n: AutoUpdate=$val isn't allowed"
+        ;;
+      Container:Network)
+        if [ "$val" != none ]; then
+          [[ $val =~ ^[a-z0-9][a-z0-9-]*\.network$ ]] && [ -f "$dir/units/$val" ] ||
+            die "units/$p:$n: Network=$val isn't allowed"
+        fi
+        ;;
+      Container:Volume)
+        [[ $val == *:* ]] || die "units/$p:$n: invalid Volume=$val"
+        vol_src=${val%%:*}
+        vol_rest=${val#*:}
+        [[ $vol_rest == /* && ! $vol_rest =~ [[:space:]] ]] ||
+          die "units/$p:$n: invalid Volume target: $val"
+        if [[ $vol_rest == *:* ]]; then
+          vol_opts=${vol_rest#*:}
+          [[ $vol_opts =~ ^(ro|rw|z|Z|U|nocopy)(,(ro|rw|z|Z|U|nocopy))*$ ]] ||
+            die "units/$p:$n: Volume options aren't allowed: $vol_opts"
+        fi
+        if [[ $vol_src == @POOL@/* ]]; then
+          pool_rel=${vol_src#@POOL@/}
+          [[ $pool_rel =~ $path && /$pool_rel/ != */../* && /$pool_rel/ != */./* ]] ||
+            die "units/$p:$n: not a path inside the pool: $pool_rel"
+          case ${pool_rel%%/*} in citrine-* | .*) die "units/$p:$n: Volume can't use $pool_rel" ;; esac
+        elif [[ $vol_src =~ ^[a-z0-9][a-z0-9-]*\.volume$ ]] && [ -f "$dir/units/$vol_src" ]; then
+          :
+        else
+          die "units/$p:$n: Volume must stay under @POOL@/ or use a bundle .volume"
+        fi
+        ;;
+      Container:PublishPort)
+        if [[ $val =~ ^((127\.0\.0\.1|\[::1\]):)?([1-9][0-9]*):([1-9][0-9]*)(/(tcp|udp))?$ ]]; then
+          host_port=${BASH_REMATCH[3]}
+          ctr_port=${BASH_REMATCH[4]}
+          [ "$host_port" -le 65535 ] && [ "$ctr_port" -le 65535 ] ||
+            die "units/$p:$n: PublishPort out of range: $val"
+          case $host_port in 22 | 139 | 445 | 7143) die "units/$p:$n: PublishPort can't bind reserved port $host_port" ;; esac
+        else
+          die "units/$p:$n: PublishPort=$val isn't allowed"
+        fi
+        ;;
+      Container:AddDevice)
+        [[ $val =~ ^/dev/dri(/[A-Za-z0-9._-]+)?(:[A-Za-z0-9/._-]+)?(:[rwm]+)?$ ]] && [[ /$val/ != */../* ]] ||
+          die "units/$p:$n: AddDevice=$val isn't allowed"
+        ;;
+      Container:NoNewPrivileges)
+        [ "$val" = true ] || die "units/$p:$n: NoNewPrivileges must be true"
+        ;;
+      Container:ReadOnly | Container:ReadOnlyTmpfs | Container:RunInit | Network:Internal | Network:DisableDNS | Network:IPv6 | Volume:Copy)
+        [[ $val =~ ^(true|false)$ ]] || die "units/$p:$n: $key wants true or false"
+        ;;
+      Container:Notify)
+        [[ $val =~ ^(true|false|healthy)$ ]] || die "units/$p:$n: Notify=$val isn't allowed"
+        ;;
+      Container:Pull)
+        [[ $val =~ ^(always|missing|newer|never)$ ]] || die "units/$p:$n: Pull=$val isn't allowed"
+        ;;
+      Container:LogDriver)
+        [[ $val =~ ^(journald|none)$ ]] || die "units/$p:$n: LogDriver=$val isn't allowed"
+        ;;
+      Container:Tmpfs)
+        [[ $val == /* ]] || die "units/$p:$n: Tmpfs must be an absolute path"
+        ;;
+      Container:Exec | Container:Entrypoint | Container:Environment | Container:HostName | Container:User | Container:Group | Container:WorkingDir | Container:Label | Container:Timezone | Container:StopSignal | Container:StopTimeout | Container:ShmSize | Container:PidsLimit | Container:Ulimit | Container:DropCapability | Container:HealthCmd | Container:HealthInterval | Container:HealthOnFailure | Container:HealthRetries | Container:HealthStartPeriod | Container:HealthStartupCmd | Container:HealthStartupInterval | Container:HealthStartupRetries | Container:HealthStartupSuccess | Container:HealthStartupTimeout | Container:HealthTimeout | Container:DNS | Container:DNSSearch | Container:DNSOption | Container:IP | Container:IP6 | Container:NetworkAlias) ;;
+      Network:NetworkName)
+        [[ $val =~ ^${name}(-[a-z0-9-]+)?$ ]] ||
+          die "units/$p:$n: NetworkName must match $name or $name-<suffix>"
+        ;;
+      Network:Subnet | Network:Gateway | Network:IPRange | Network:Label) ;;
+      Network:Driver)
+        [ "$val" = bridge ] || die "units/$p:$n: Driver=$val isn't allowed"
+        ;;
+      Volume:VolumeName)
+        [[ $val =~ ^${name}(-[a-z0-9-]+)?$ ]] ||
+          die "units/$p:$n: VolumeName must match $name or $name-<suffix>"
+        ;;
+      Volume:Label) ;;
+      *) die "units/$p:$n: $key isn't allowed in [$section]" ;;
+    esac
+  done <"$f"
+  if [ "$kind" = container ]; then
+    [ "$has_container" = 1 ] && [ "$has_image" = 1 ] || die "units/$p needs [Container] and Image="
+  fi
+}
+
 check() {
-  local f p
+  local f p ext target
+  [ -z "$(find "$dir" ! -type f ! -type d -print -quit)" ] || die "the image holds a symlink or special file"
   [ -f "$dir/app.conf" ] && [ ! -L "$dir/app.conf" ] || die "the image has no app.conf"
   name=$(field "$dir/app.conf" NAME)
   serve=$(field "$dir/app.conf" SERVE)
@@ -64,14 +286,23 @@ check() {
   for f in "$dir/units"/*; do
     p=${f##*/}
     [ -f "$f" ] && [ ! -L "$f" ] || die "units/$p isn't a plain file"
-    [[ $p =~ ^[a-z0-9][a-z0-9-]*\.(container|network|volume)$ && $p != citrine-* ]] || die "units/$p isn't a quadlet"
+    [[ $p =~ $unit_re && $p != citrine-* ]] || die "units/$p isn't a quadlet"
     units+=" $p"
   done
-  pool_paths=$(sed -n 's|^Volume=@POOL@/\([^:]*\):.*|\1|p' "$dir/units"/*.container | sort -u | tr '\n' ' ')
+  for f in "$dir/units"/*; do
+    check_unit "$f"
+  done
+  pool_paths=$(sed -n -E 's|^[[:space:]]*Volume[[:space:]]*=[[:space:]]*@POOL@/([^:]*):.*|\1|p' "$dir/units"/*.container | sort -u | tr '\n' ' ')
   pool_paths=${pool_paths% }
   [[ "$serve $backup $backup_exclude $pool_paths" != *[][*?\\]* ]] || die "app.conf and the units' volumes can't use wildcards"
   for p in $serve; do
-    [[ $p =~ ^[0-9]+=[0-9]+$ ]] || die "SERVE wants <port>=<port>: $p"
+    [[ $p =~ ^[1-9][0-9]*=[1-9][0-9]*$ ]] || die "SERVE wants <port>=<port>: $p"
+    ext=${p%%=*}
+    target=${p#*=}
+    [ "$ext" -le 65535 ] && [ "$target" -le 65535 ] || die "SERVE port out of range: $p"
+    case $target in
+      22 | 139 | 445 | 7143) die "SERVE can't target reserved port $target: $p" ;;
+    esac
   done
   for p in $pool_paths $backup $backup_exclude; do
     [[ $p =~ $path ]] && [[ /$p/ != */../* && /$p/ != */./* ]] || die "not a path inside the pool: $p"
@@ -84,17 +315,24 @@ check() {
 summary() {
   local image=$1 f
   echo "$name, from $image"
+  [ -z "$resolved" ] || echo "  resolved:      $resolved"
   echo "  units:         ${units# }"
   [ -z "$pool_paths" ] || echo "  on the pool:   $pool_paths"
   [ -z "$backup" ] || echo "  backed up:     $backup"
   [ -z "$backup_exclude" ] || echo "  not backed up: $backup_exclude"
   [ -z "$serve" ] || echo "  on the tailnet: $serve"
   for f in Image PublishPort Volume AddDevice EnvironmentFile PodmanArgs; do
-    grep -h "^$f=" "$dir/units"/* | cat -v | sed 's/^/  /' || true
+    grep -hE "^[[:space:]]*${f}[[:space:]]*=" "$dir/units"/* | cat -v | sed 's/^/  /' || true
   done
 }
 
 record_of() { echo "$state/$1"; }
+
+refresh_containment() {
+  if systemctl is-active -q citrine-containment.service 2>/dev/null; then
+    systemctl restart citrine-containment.service || true
+  fi
+}
 
 install_app() {
   local image='' join='' envs='' yes='' expect='' t f p changed=()
@@ -147,11 +385,12 @@ install_app() {
     done
     for f in "$quadlets"/*.container; do
       [[ $owned == *" ${f##*/} "* ]] && continue
-      ! grep -q "^Volume=$POOL_MOUNT/${name}[/:]" "$f" || die "$name/ on the pool is ${f##*/}'s"
+      ! grep -qE "^[[:space:]]*Volume[[:space:]]*=[[:space:]]*$POOL_MOUNT/${name}[/:]" "$f" || die "$name/ on the pool is ${f##*/}'s"
     done
   fi
   for p in $serve; do
     [[ " ${SERVE:-} ${SERVE_TCP:-} " != *" ${p%%=*}="* ]] || die "the site already serves port ${p%%=*}"
+    [ "${p%%=*}" != 443 ] || die "port 443 is reserved for Citrine's dashboard"
     for f in "$state"/*; do
       [ "$f" = "$record" ] || [[ " $(field "$f" SERVE) " != *" ${p%%=*}="* ]] || die "${f##*/} already serves port ${p%%=*}"
     done
@@ -173,12 +412,12 @@ install_app() {
   done
 
   local main=$dir/units/$name.container
-  [ -z "$join" ] || sed -i -e "/^\[Container\]/a Network=$name.network" "$main"
+  [ -z "$join" ] || sed -i -e "/^[[:space:]]*\[Container\]/a Network=$name.network" "$main"
   for t in $join; do
-    sed -i -e "/^\[Unit\]/a After=$t.service" -e "/^\[Unit\]/a Wants=$t.service" "$main"
+    sed -i -e "/^[[:space:]]*\[Unit\]/a After=$t.service" -e "/^[[:space:]]*\[Unit\]/a Wants=$t.service" "$main"
   done
   for f in $envs; do
-    sed -i -e "/^\[Container\]/a EnvironmentFile=$envdir/$f" "$main"
+    sed -i -e "/^[[:space:]]*\[Container\]/a EnvironmentFile=$envdir/$f" "$main"
   done
   if [ -n "$join" ] && [ ! -f "$dir/units/$name.network" ]; then
     printf '[Network]\nNetworkName=%s\n' "$name" >"$dir/units/$name.network"
@@ -203,18 +442,20 @@ install_app() {
   if [ -n "$old_serve" ] && tailscale status >/dev/null 2>&1; then
     for p in $old_serve; do
       [[ " $serve " == *" ${p%%=*}="* ]] && continue
+      [[ ${p%%=*} =~ ^[1-9][0-9]*$ ]] || continue
       tailscale serve --https="${p%%=*}" off || true
     done
   fi
 
-  printf '[Unit]\nRequires=citrine-data.service\nAfter=citrine-data.service\n' >"$dir/citrine-data.conf"
+  gen=$(mktemp -d /var/tmp/citrine-app.XXXXXX)
+  printf '[Unit]\nRequires=citrine-data.service\nAfter=citrine-data.service\n' >"$gen/citrine-data.conf"
   for f in "$dir/units"/*; do
     p=${f##*/}
     install -m 0644 -o root -g root "$f" "$quadlets/$p"
     [[ $p == *.container ]] || continue
-    if grep -q "^Volume=$POOL_MOUNT/" "$f"; then
+    if grep -qE "^[[:space:]]*Volume[[:space:]]*=[[:space:]]*$POOL_MOUNT/" "$f"; then
       install -d -m 0755 "$quadlets/$p.d"
-      install -m 0644 -o root -g root "$dir/citrine-data.conf" "$quadlets/$p.d/citrine-data.conf"
+      install -m 0644 -o root -g root "$gen/citrine-data.conf" "$quadlets/$p.d/citrine-data.conf"
     elif [ -e "$quadlets/$p.d/citrine-data.conf" ]; then
       rm -f "$quadlets/$p.d/citrine-data.conf"
       rmdir "$quadlets/$p.d" 2>/dev/null || true
@@ -222,10 +463,9 @@ install_app() {
   done
   for t in $join; do
     install -d -m 0755 "$quadlets/$t.container.d"
-    rm -f "$dir/join"
-    printf '[Container]\nNetwork=%s.network\n' "$name" >"$dir/join"
-    cmp -s "$dir/join" "$quadlets/$t.container.d/app-$name.conf" && continue
-    install -m 0644 "$dir/join" "$quadlets/$t.container.d/app-$name.conf"
+    printf '[Container]\nNetwork=%s.network\n' "$name" >"$gen/join"
+    cmp -s "$gen/join" "$quadlets/$t.container.d/app-$name.conf" && continue
+    install -m 0644 -o root -g root "$gen/join" "$quadlets/$t.container.d/app-$name.conf"
     changed+=("$t.service")
   done
 
@@ -249,6 +489,7 @@ install_app() {
   } >"$record"
   chmod 0644 "$record"
 
+  [ -z "$serve$old_serve" ] || refresh_containment
   as_user systemctl --user daemon-reload
   [ ${#changed[@]} -eq 0 ] || as_user systemctl --user restart --no-block "${changed[@]}"
   as_user systemctl --user restart --no-block "$name.service"
@@ -259,29 +500,36 @@ remove_app() {
   name=${1:?$usage}
   needs_root remove
   [[ $name =~ $word ]] || die "$name isn't a name"
-  local record t p c img id
+  local record t p c img id old_serve
   local -a images=() refs=() running_ids=()
   record=$(record_of "$name")
   [ -f "$record" ] || die "no app called $name"
 
   img=$(field "$record" IMAGE)
-  [ -z "$img" ] || images+=("$img")
+  [[ $img =~ $image_re ]] && images+=("$img")
+  old_serve=$(field "$record" SERVE)
   for p in $(field "$record" UNITS); do
+    [[ $p =~ $unit_re && $p != citrine-* ]] || continue
     if [[ $p == *.container ]]; then
       c=
       if [ -f "$quadlets/$p" ]; then
-        c=$(field "$quadlets/$p" ContainerName)
-        [ -n "$c" ] || c="systemd-${p%.container}"
-        img=$(field "$quadlets/$p" Image)
+        c=$(unit_field "$quadlets/$p" ContainerName)
+        if [ -n "$c" ]; then
+          [[ $c =~ ^${name}(-[a-z0-9-]+)?$ ]] || c=
+        else
+          c="systemd-${p%.container}"
+        fi
+        img=$(unit_field "$quadlets/$p" Image)
+        [[ $img =~ $image_re ]] || img=
         [ -z "$img" ] || images+=("$img")
-        if id=$(as_user podman container inspect --format '{{.Image}}' -- "$c" 2>/dev/null) && [ -n "$id" ]; then
+        if [ -n "$c" ] && id=$(as_user podman container inspect --format '{{.Image}}' -- "$c" 2>/dev/null) && [[ $id =~ $image_re ]]; then
           if [ -z "$img" ] || [ "$id" != "$(as_user podman image inspect --format '{{.Id}}' -- "$img" 2>/dev/null || true)" ]; then
             running_ids+=("$id")
           fi
         fi
       fi
       as_user systemctl --user stop "${p%.container}.service" || true
-      if [ -n "$c" ] && as_user podman container exists "$c" 2>/dev/null; then
+      if [ -n "$c" ] && as_user podman container exists -- "$c" 2>/dev/null; then
         as_user podman rm -f -- "$c" >/dev/null || true
       fi
     fi
@@ -289,17 +537,23 @@ remove_app() {
     rmdir "$quadlets/$p.d" 2>/dev/null || true
   done
   for t in $(field "$record" JOIN); do
+    [[ $t =~ $word ]] || continue
     rm -f "$quadlets/$t.container.d/app-$name.conf"
     rmdir "$quadlets/$t.container.d" 2>/dev/null || true
   done
   if tailscale status >/dev/null 2>&1; then
-    for p in $(field "$record" SERVE); do tailscale serve --https="${p%%=*}" off || true; done
+    for p in $old_serve; do
+      [[ ${p%%=*} =~ ^[1-9][0-9]*$ ]] || continue
+      tailscale serve --https="${p%%=*}" off || true
+    done
   fi
   as_user systemctl --user daemon-reload
   for t in $(field "$record" JOIN); do
+    [[ $t =~ $word ]] || continue
     as_user systemctl --user restart --no-block "$t.service"
   done
   rm -f "$record"
+  [ -z "$old_serve" ] || refresh_containment
 
   for img in "${images[@]}"; do
     refs+=("$img")
@@ -307,8 +561,8 @@ remove_app() {
   done
   local -A keep=() keep_id=() seen=()
   for p in "$quadlets"/*.container; do
-    img=$(field "$p" Image)
-    if [ -n "$img" ]; then
+    img=$(unit_field "$p" Image)
+    if [[ $img =~ $image_re ]]; then
       keep["$img"]=1
       [[ $img == *:latest ]] && keep["${img%:latest}:previous"]=1
     fi
@@ -316,7 +570,7 @@ remove_app() {
   for p in "$state"/*; do
     [ -f "$p" ] || continue
     img=$(field "$p" IMAGE)
-    if [ -n "$img" ]; then
+    if [[ $img =~ $image_re ]]; then
       keep["$img"]=1
       [[ $img == *:latest ]] && keep["${img%:latest}:previous"]=1
     fi
@@ -326,17 +580,17 @@ remove_app() {
     [ -z "$id" ] || keep_id["$id"]=1
   done
   for img in "${refs[@]}"; do
-    [ -n "$img" ] && [ -z "${seen["$img"]:-}" ] && [ -z "${keep["$img"]:-}" ] || continue
+    [[ $img =~ $image_re ]] && [ -z "${seen["$img"]:-}" ] && [ -z "${keep["$img"]:-}" ] || continue
     seen["$img"]=1
-    as_user podman image exists "$img" 2>/dev/null || continue
+    as_user podman image exists -- "$img" 2>/dev/null || continue
     id=$(as_user podman image inspect --format '{{.Id}}' -- "$img" 2>/dev/null || true)
     [ -z "$id" ] || [ -z "${keep_id["$id"]:-}" ] || continue
     as_user podman rmi -- "$img" >/dev/null || true
   done
   for id in "${running_ids[@]}"; do
-    [ -n "$id" ] && [ -z "${seen["$id"]:-}" ] && [ -z "${keep_id["$id"]:-}" ] || continue
+    [[ $id =~ $image_re ]] && [ -z "${seen["$id"]:-}" ] && [ -z "${keep_id["$id"]:-}" ] || continue
     seen["$id"]=1
-    if as_user podman image exists "$id" 2>/dev/null; then
+    if as_user podman image exists -- "$id" 2>/dev/null; then
       as_user podman rmi -- "$id" >/dev/null || true
     fi
   done
@@ -366,7 +620,7 @@ restore_apps() {
 
 case ${1:-} in
   show)
-    fetch "${2:?$usage}"
+    fetch "${2:?$usage}" preview
     summary "$2"
     echo
     cat -v "$dir/units"/*

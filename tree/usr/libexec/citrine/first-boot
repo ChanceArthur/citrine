@@ -64,10 +64,20 @@ containers() {
 
 serve() {
   tailscale status >/dev/null 2>&1 || return 0
+  /usr/libexec/citrine/dashboard-serve || true
+  local pair
   for pair in $SERVE; do
+    conf_fits SERVE "$pair" || {
+      log "skipping invalid SERVE entry: $pair"
+      continue
+    }
     tailscale serve --bg --https="${pair%%=*}" "${pair##*=}"
   done
   for pair in $SERVE_TCP; do
+    conf_fits SERVE_TCP "$pair" || {
+      log "skipping invalid SERVE_TCP entry: $pair"
+      continue
+    }
     tailscale serve --bg --tcp="${pair%%=*}" "tcp://localhost:${pair##*=}"
   done
 }
@@ -82,6 +92,7 @@ containers
 serve
 updates
 citrine-app restore
+systemctl is-active -q citrine-containment.service && systemctl restart citrine-containment.service || true
 
 install -d /var/lib/citrine
 touch /var/lib/citrine/setup.done /var/lib/citrine/first-boot.done

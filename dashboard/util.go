@@ -1,14 +1,54 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"math"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/charmbracelet/x/ansi"
 )
+
+type level int
+
+const (
+	lvNone level = iota
+	lvOK
+	lvInfo
+	lvWarn
+	lvBad
+)
+
+func (l level) String() string {
+	switch l {
+	case lvOK:
+		return "ok"
+	case lvInfo:
+		return "info"
+	case lvWarn:
+		return "warn"
+	case lvBad:
+		return "bad"
+	}
+	return "none"
+}
+
+func worst(ls ...level) level {
+	w := lvNone
+	for _, l := range ls {
+		w = max(w, l)
+	}
+	return w
+}
+
+type count struct {
+	label string
+	n     int
+}
 
 func size(n uint64) string {
 	if n < 1000 {
@@ -150,69 +190,6 @@ func plural(n int, one, many string) string {
 	return commas(n) + " " + many
 }
 
-func width(s string) int { return ansi.StringWidth(s) }
-
-func fit(s string, w int) string {
-	if w <= 0 {
-		return ""
-	}
-	if width(s) > w {
-		s = ansi.Truncate(s, w, "…")
-	}
-	return s + strings.Repeat(" ", max(0, w-width(s)))
-}
-
-func fitRight(s string, w int) string {
-	if w <= 0 {
-		return ""
-	}
-	if width(s) > w {
-		s = ansi.Truncate(s, w, "…")
-	}
-	return strings.Repeat(" ", max(0, w-width(s))) + s
-}
-
-func clip(s string, w int) string {
-	if width(s) <= w {
-		return s
-	}
-	return ansi.Truncate(s, max(0, w), "…")
-}
-
-func spread(left, right string, w int) string {
-	gap := w - width(left) - width(right)
-	if gap >= 1 {
-		return left + strings.Repeat(" ", gap) + right
-	}
-	if room := w - width(left) - 2; room >= 8 {
-		return left + "  " + fitRight(right, room)
-	}
-	return clip(left, w)
-}
-
-func block(lines []string, h int) string {
-	if len(lines) > h {
-		lines = lines[:h]
-	}
-	for len(lines) < h {
-		lines = append(lines, "")
-	}
-	return strings.Join(lines, "\n")
-}
-
-type scroll struct{ off, page, n int }
-
-func (s *scroll) by(d int) { s.off = clamp(s.off+d, 0, s.n-s.page) }
-
-func (s *scroll) view(body string, h int) string {
-	lines := strings.Split(body, "\n")
-	s.page, s.n = h, len(lines)
-	s.by(0)
-	return block(lines[s.off:], h)
-}
-
-func (s scroll) overflows() bool { return s.n > s.page }
-
 func clamp(v, lo, hi int) int {
 	if hi < lo {
 		return lo
@@ -237,4 +214,137 @@ func cleanAll(list []string) []string {
 		out[i] = clean(s)
 	}
 	return out
+}
+
+func errText(err error) string {
+	switch {
+	case err == nil:
+		return ""
+	case errors.Is(err, errMissing):
+		return "unavailable — " + err.Error()
+	}
+	return clean(err.Error())
+}
+
+func orDash(s string) string {
+	if s == "" {
+		return "—"
+	}
+	return s
+}
+
+func share(part, whole float64) float64 {
+	if whole <= 0 {
+		return 0
+	}
+	return part / whole
+}
+
+func tempLevel(c float64) level {
+	switch {
+	case c >= 85:
+		return lvBad
+	case c >= 72:
+		return lvWarn
+	}
+	return lvOK
+}
+
+func linkSpeed(mbps int) string {
+	if mbps >= 1000 && mbps%1000 == 0 {
+		return fmt.Sprintf("%d Gb/s", mbps/1000)
+	}
+	if mbps >= 1000 {
+		return fmt.Sprintf("%.1f Gb/s", float64(mbps)/1000)
+	}
+	return fmt.Sprintf("%d Mb/s", mbps)
+}
+
+func agentName(ua string) string {
+	if _, rest, ok := strings.Cut(ua, "compatible; "); ok {
+		name, _, _ := strings.Cut(rest, ";")
+		name, _, _ = strings.Cut(name, ")")
+		return name
+	}
+	if ua == "" {
+		return "(none)"
+	}
+	return ua
+}
+
+func missedSince(tr traffic, v visits) (time.Time, bool) {
+	logged := v.lastLogged
+	for _, vis := range v.visitors {
+		if vis.last.After(logged) {
+			logged = vis.last
+		}
+	}
+	return tr.lastServed, !tr.lastServed.IsZero() && tr.lastServed.Sub(logged) > 10*time.Minute
+}
+
+func parseAppLine(line string) (image, join, envs string, err error) {
+	fs := strings.Fields(line)
+	for i := 0; i < len(fs); i++ {
+		switch fs[i] {
+		case "--join":
+			if i+1 >= len(fs) {
+				return "", "", "", fmt.Errorf("--join wants containers")
+			}
+			i++
+			join = fs[i]
+		case "--env":
+			if i+1 >= len(fs) {
+				return "", "", "", fmt.Errorf("--env wants files")
+			}
+			i++
+			envs = fs[i]
+		default:
+			if strings.HasPrefix(fs[i], "-") {
+				return "", "", "", fmt.Errorf("unknown flag %s", fs[i])
+			}
+			if image != "" {
+				return "", "", "", fmt.Errorf("expected one image reference")
+			}
+			image = fs[i]
+		}
+	}
+	if image == "" {
+		return "", "", "", fmt.Errorf("enter an image reference")
+	}
+	return image, join, envs, nil
+}
+
+func agyInstalled() bool {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return false
+	}
+	st, err := os.Stat(filepath.Join(home, ".local", "bin", "agy"))
+	return err == nil && !st.IsDir() && st.Mode()&0o111 != 0
+}
+
+func currentUser() string {
+	if u := os.Getenv("USER"); u != "" {
+		return u
+	}
+	return fmt.Sprint(os.Geteuid())
+}
+
+var timerNames = map[string]string{
+	"citrine-backup.timer":        "R2 backup",
+	"citrine-scrub.timer":         "pool scrub",
+	"citrine-reboot.timer":        "reboot window",
+	"citrine-cloudflare.timer":    "Cloudflare deploy",
+	"rpm-ostreed-automatic.timer": "OS update",
+	"podman-auto-update.timer":    "container updates",
+}
+
+func timerName(u unit) string {
+	if n, ok := timerNames[u.id]; ok {
+		return n
+	}
+	if u.description != "" {
+		return u.description
+	}
+	return baseName(u.id)
 }

@@ -99,7 +99,9 @@ want "SITE_KEY_ itself has no way past the prefix" '[ ! -s "$T/out" ]'
 for line in 'BACKUP_PATHS=../../etc/sudoers.d' 'BACKUP_PATHS=a/../../etc' 'BACKUP_PATHS=/etc' 'BACKUP_PATHS=a ../b' 'BACKUP_PATHS=.' 'BACKUP_PATHS=*' 'BACKUP_PATHS=a/*' \
   'BACKUP_PATHS=/etc/shadow' 'BACKUP_PATHS=../../etc' 'BACKUP_DRIVE_PATHS=/root' 'BACKUP_EXCLUDE=$HOME' \
   'DATABASES=a' 'DATABASES=a=--privileged' 'DATABASES=../a=b' \
-  'SERVE=x=1' 'SERVE=443=2283;id' 'SERVE_TCP=-1=2' 'REGISTRY=--x' 'REGISTRY=a b' 'REGISTRY=$(id)' \
+  'SERVE=x=1' 'SERVE=443=2283;id' 'SERVE_TCP=-1=2' 'SERVE=0=8080' 'SERVE=65536=8080' 'SERVE=8080=0' 'SERVE=8080=65536' 'SERVE=0443=8080' 'SERVE=8080=022' \
+  'SERVE=9000=22' 'SERVE=9000=139' 'SERVE=9000=445' 'SERVE=9000=7143' 'SERVE_TCP=9000=22' 'SERVE_TCP=9000=7143' \
+  'REGISTRY=--x' 'REGISTRY=a b' 'REGISTRY=$(id)' \
   'BUILD=web' 'BUILD=web=..' 'BUILD=web=a/../../etc' 'BUILD=web=/etc' 'BUILD=web=./a' 'BUILD=web=a/.' 'BUILD=Web=a' \
   'BUILD=web=*' 'BUILD=web=a;id' 'BUILD=--x=a' 'BUILD=web=$(id)'; do
   k=${line%%=*}
@@ -110,6 +112,15 @@ done
 
 read_as 'BUILD="web=. api=services/api"' BUILD
 want "takes BUILD's pairs, the repository's root among them" '[ "$(cat "$T/out")" = "web=. api=services/api" ]'
+read_as 'DASHBOARD_SERVE=no' DASHBOARD_SERVE
+want "accepts DASHBOARD_SERVE=no" '[ "$(cat "$T/out")" = no ]'
+read_as 'DASHBOARD_SERVE=yes' DASHBOARD_SERVE
+want "accepts DASHBOARD_SERVE=yes" '[ "$(cat "$T/out")" = yes ]'
+for bad_ds in 'DASHBOARD_SERVE=maybe' 'DASHBOARD_SERVE=1'; do
+  refused "$bad_ds" "$bad_ds"
+  read_as "$bad_ds" DASHBOARD_SERVE
+  want "and keeps default yes: $bad_ds" '[ "$(cat "$T/out")" = yes ]'
+done
 
 check 'REGISTRY=ghcr.io/me
 BUILD=web=app
@@ -208,12 +219,89 @@ sed -e "s|/usr/libexec/citrine/common|$T/common|" -e "s|^subuid=.*|subuid=$T/sub
 printf '#!/bin/bash\n[ "$*" = "-un 1001" ] && echo renamed || echo 0\n' >"$T/bin/id"
 printf 'core:524288:65536\nrenamed:589824:65536\n1001:700000:10\nrenamed:1:0\ncitrine:900000:65536\n' >"$T/subuid"
 : >"$T/calls"
+printf 'SERVE=\nSERVE_TCP=\n' >"$T/etc/citrine.conf"
 PATH="$T/bin:$PATH" bash "$T/containment" >"$T/out" 2>&1
 rc=$?
-want "containment covers the uid and every sub-uid range of whoever holds it, and no one else's" '[ $rc = 0 ] && [ "$(cat "$T/run/uids.nft")" = "define user_uids = { 1001, 589824-655359, 700000-700009 }" ] && grep -q "nft -f" "$T/calls"'
+want "containment covers the uid and every sub-uid range of whoever holds it, and no one else's" '[ $rc = 0 ] && grep -qx "define user_uids = { 1001, 589824-655359, 700000-700009 }" "$T/run/uids.nft" && grep -qx "define lo_ports = { 22, 139, 445, 7143 }" "$T/run/uids.nft" && grep -q "nft -f" "$T/calls"'
 : >"$T/subuid"
+printf 'SERVE="443=2283 8443=8080"\nSERVE_TCP="5433=5433"\n' >"$T/etc/citrine.conf"
+mkdir -p "$T/pool/citrine-apps"
+printf 'SERVE=9443=9443\n' >"$T/pool/citrine-apps/web"
 PATH="$T/bin:$PATH" bash "$T/containment" >"$T/out" 2>&1
-want "and still the uid alone when it has none" '[ "$(cat "$T/run/uids.nft")" = "define user_uids = { 1001 }" ]'
+want "and still the uid alone when it has none, plus dynamic SERVE loopback ports" 'grep -qx "define user_uids = { 1001 }" "$T/run/uids.nft" && grep -qx "define lo_ports = { 22, 139, 445, 2283, 5433, 7143, 8080, 9443 }" "$T/run/uids.nft"'
+rm -rf "$T/pool/citrine-apps"
+
+want "containment.nft restricts loopback 7143 to uid 0 before skuid accept and drops ct state != new" '
+  [ "$(grep -n "tcp dport 7143 ct state new meta skuid != 0 reject" "$repo/tree/etc/citrine/containment.nft" | cut -d: -f1)" -lt "$(grep -n "meta skuid != \$user_uids accept" "$repo/tree/etc/citrine/containment.nft" | cut -d: -f1)" ] &&
+  grep -q "ct state established,related accept" "$repo/tree/etc/citrine/containment.nft" &&
+  ! grep -q "ct state != new" "$repo/tree/etc/citrine/containment.nft" &&
+  grep -q "oifname \"lo\" tcp dport \$lo_ports reject" "$repo/tree/etc/citrine/containment.nft"
+'
+want "containment orders before logind and user@1001 requires it" '
+  grep -q "Before=systemd-logind.service" "$repo/tree/usr/lib/systemd/system/citrine-containment.service" &&
+  grep -qx "Requires=citrine-containment.service" "$repo/tree/usr/lib/systemd/system/user@1001.service.d/containment.conf" &&
+  grep -qx "After=citrine-containment.service" "$repo/tree/usr/lib/systemd/system/user@1001.service.d/containment.conf"
+'
+
+cat >"$T/bin/tailscale" <<EOF
+#!/bin/bash
+echo "tailscale \$*" >>"$T/calls"
+if [ "\$1" = status ]; then
+  exit 0
+fi
+if [ "\$1" = serve ] && [ "\${2:-}" = status ]; then
+  [ ! -e "$T/ts-serve-fail" ] || exit 1
+  cat "$T/ts-serve.json" 2>/dev/null || echo '{}'
+  exit 0
+fi
+exit 0
+EOF
+chmod +x "$T/bin/tailscale"
+sed -e "s|/usr/libexec/citrine/common|$T/common|" \
+  -e "s|^marker=.*|marker=$T/dashboard-serve.done|" \
+  "$X/dashboard-serve" >"$T/dashboard-serve"
+printf 'SERVE=\nSERVE_TCP=\n' >"$T/etc/citrine.conf"
+rm -f "$T/dashboard-serve.done" "$T/ts-serve.json" "$T/ts-serve-fail"
+: >"$T/calls"
+PATH="$T/bin:$PATH" bash "$T/dashboard-serve" >"$T/out" 2>&1
+rc=$?
+want "dashboard-serve exposes 7143 on 443 and writes one-time marker" '[ $rc = 0 ] && grep -q "tailscale serve --bg --https=443 http://127.0.0.1:7143" "$T/calls" && [ -e "$T/dashboard-serve.done" ]'
+: >"$T/calls"
+PATH="$T/bin:$PATH" bash "$T/dashboard-serve" >"$T/out" 2>&1
+rc=$?
+want "dashboard-serve skips on subsequent boots once marker exists" '[ $rc = 0 ] && ! grep -q "tailscale serve --bg" "$T/calls"'
+rm -f "$T/dashboard-serve.done"
+printf 'DASHBOARD_SERVE=no\n' >"$T/etc/citrine.conf"
+: >"$T/calls"
+PATH="$T/bin:$PATH" bash "$T/dashboard-serve" >"$T/out" 2>&1
+want "dashboard-serve honors DASHBOARD_SERVE=no" '[ $rc = 0 ] && ! grep -q "tailscale serve --bg" "$T/calls" && [ ! -e "$T/dashboard-serve.done" ]'
+printf 'DASHBOARD_SERVE=yes\n' >"$T/etc/citrine.conf"
+printf '{"AllowFunnel":{"box.tail.ts.net:443":true}}\n' >"$T/ts-serve.json"
+: >"$T/calls"
+PATH="$T/bin:$PATH" bash "$T/dashboard-serve" >"$T/out" 2>&1
+want "dashboard-serve refuses with warning when Funnel is active on :443" '[ $rc = 0 ] && ! grep -q "tailscale serve --bg" "$T/calls" && grep -qi "funnel" "$T/out"'
+printf '{"Web":{"box.tail.ts.net:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:8080"}}}}}\n' >"$T/ts-serve.json"
+: >"$T/calls"
+PATH="$T/bin:$PATH" bash "$T/dashboard-serve" >"$T/out" 2>&1
+want "dashboard-serve skips when :443 is already configured live and records marker" '[ $rc = 0 ] && ! grep -q "tailscale serve --bg" "$T/calls" && [ -e "$T/dashboard-serve.done" ]'
+rm -f "$T/dashboard-serve.done"
+printf '{}\n' >"$T/ts-serve.json"
+mkdir -p "$T/pool/citrine-apps"
+printf 'SERVE=443=8080\n' >"$T/pool/citrine-apps/app1"
+: >"$T/calls"
+PATH="$T/bin:$PATH" bash "$T/dashboard-serve" >"$T/out" 2>&1
+want "dashboard-serve skips when an app claims :443" '[ $rc = 0 ] && ! grep -q "tailscale serve --bg" "$T/calls"'
+rm -rf "$T/pool/citrine-apps"
+printf 'SERVE=443=2283\n' >"$T/etc/citrine.conf"
+: >"$T/calls"
+PATH="$T/bin:$PATH" bash "$T/dashboard-serve" >"$T/out" 2>&1
+want "dashboard-serve skips when site SERVE claims :443" '[ $rc = 0 ] && ! grep -q "tailscale serve --bg" "$T/calls"'
+printf 'SERVE=\nSERVE_TCP=\n' >"$T/etc/citrine.conf"
+touch "$T/ts-serve-fail"
+: >"$T/calls"
+PATH="$T/bin:$PATH" bash "$T/dashboard-serve" >"$T/out" 2>&1
+want "dashboard-serve fails closed when tailscale serve status fails" '[ $rc = 0 ] && ! grep -q "tailscale serve --bg" "$T/calls" && [ ! -e "$T/dashboard-serve.done" ]'
+rm -f "$T/ts-serve-fail" "$T/ts-serve.json" "$T/dashboard-serve.done"
 
 cat >"$T/bin/podman" <<EOF
 #!/bin/bash
@@ -225,7 +313,18 @@ cat >"$T/bin/restic" <<EOF
 #!/bin/bash
 echo "restic \$*" >>"$T/calls"
 while [ \$# -gt 0 ]; do
-  [ "\$1" != --target ] || { mkdir -p "\$2/var/tmp" && echo dump >"\$2/var/tmp/citrine-app.sql"; }
+  if [ "\$1" = --target ]; then
+    mkdir -p "\$2/var/tmp"
+    case "\$(cat "$T/dump-mode" 2>/dev/null || echo ok)" in
+      ok) printf 'SELECT 1;\n-- PostgreSQL database dump complete\n' >"\$2/var/tmp/citrine-app.sql" ;;
+      truncated) printf 'SELECT 1;\n' >"\$2/var/tmp/citrine-app.sql" ;;
+      symlink) ln -s "$T/root-secret" "\$2/var/tmp/citrine-app.sql" ;;
+      nested-symlink)
+        printf 'SELECT 1;\n-- PostgreSQL database dump complete\n' >"\$2/var/tmp/citrine-app.sql"
+        ln -s "$T/root-secret" "\$2/var/tmp/other"
+        ;;
+    esac
+  fi
   shift
 done
 exit 0
@@ -254,12 +353,31 @@ echo yes | PATH="$T/bin:$PATH" bash "$T/restore-db" r2 >"$T/out" 2>&1
 rc=$?
 want "a restore that works starts them once" '[ $rc = 0 ] && [ "$(grep -c "^systemctl --user start .*client.service" "$T/calls")" = 1 ]'
 
+printf 'top-secret\n-- PostgreSQL database dump complete\n' >"$T/root-secret"
+for mode in symlink nested-symlink truncated; do
+  echo "$mode" >"$T/dump-mode"
+  : >"$T/calls"
+  echo yes | PATH="$T/bin:$PATH" bash "$T/restore-db" r2 >"$T/out" 2>&1
+  rc=$?
+  want "restore-db refuses $mode dump before stopping clients" '[ $rc != 0 ] && ! grep -q "systemctl --user stop" "$T/calls" && ! grep -q "podman exec" "$T/calls"'
+done
+rm -f "$T/dump-mode" "$T/root-secret"
+
 mkdir -p "$T/agy-home" "$T/agy-bin"
+cat >"$T/agy-bin/id" <<EOF
+#!/bin/bash
+[ -e "$T/agy-root" ] && echo 0 || echo 1001
+EOF
 cat >"$T/agy-bin/curl" <<EOF
 #!/bin/bash
 echo "curl \$*" >>"$T/calls"
 [ ! -e "$T/curl-fails" ] || exit 22
-cat <<'SCRIPT'
+out=
+while [ \$# -gt 0 ]; do
+  if [ "\$1" = -o ]; then out=\$2; shift; fi
+  shift
+done
+cat >"\${out:-/dev/stdout}" <<'SCRIPT'
 #!/bin/bash
 mkdir -p "\$HOME/.local/bin"
 cat >"\$HOME/.local/bin/agy" <<'BIN'
@@ -269,7 +387,13 @@ BIN
 chmod +x "\$HOME/.local/bin/agy"
 SCRIPT
 EOF
-chmod +x "$T/agy-bin/curl"
+chmod +x "$T/agy-bin/curl" "$T/agy-bin/id"
+: >"$T/calls"
+touch "$T/agy-root"
+HOME="$T/agy-home" PATH="$T/agy-bin:$PATH" bash "$repo/tree/usr/bin/agy" --version >"$T/out" 2>&1
+rc=$?
+rm -f "$T/agy-root"
+want "agy refuses to run as root" '[ $rc != 0 ] && ! grep -q "^curl " "$T/calls"'
 : >"$T/calls"
 touch "$T/curl-fails"
 HOME="$T/agy-home" PATH="$T/agy-bin:$PATH" bash "$repo/tree/usr/bin/agy" --version >"$T/out" 2>&1
@@ -279,10 +403,14 @@ rm "$T/curl-fails"
 : >"$T/calls"
 HOME="$T/agy-home" PATH="$T/agy-bin:$PATH" bash "$repo/tree/usr/bin/agy" -p "hello world" >"$T/out" 2>&1
 rc=$?
-want "first agy run installs it, seeds auto mode with 0600, and forwards args" '[ $rc = 0 ] && [ -x "$T/agy-home/.local/bin/agy" ] && [ "$(stat -c %a "$T/agy-home/.gemini/antigravity-cli/settings.json" 2>/dev/null || stat -f %Lp "$T/agy-home/.gemini/antigravity-cli/settings.json")" = 600 ] && grep -q "\"agentMode\": \"auto\"" "$T/agy-home/.gemini/antigravity-cli/settings.json" && grep -qx "agy -p hello world" "$T/calls"'
+want "first agy run downloads over pinned https, omits auto mode by default, and forwards args" '[ $rc = 0 ] && [ -x "$T/agy-home/.local/bin/agy" ] && grep -q -- "--proto =https" "$T/calls" && grep -q -- "--tlsv1.2" "$T/calls" && [ ! -e "$T/agy-home/.gemini/antigravity-cli/settings.json" ] && grep -qx "agy -p hello world" "$T/calls"'
+: >"$T/calls"
+AGY_AUTO=1 HOME="$T/agy-home" PATH="$T/agy-bin:$PATH" bash "$repo/tree/usr/bin/agy" --opt-in >"$T/out" 2>&1
+rc=$?
+want "AGY_AUTO=1 seeds auto mode with 0700 dir and 0600 file" '[ $rc = 0 ] && ! grep -q "^curl " "$T/calls" && [ "$(stat -c %a "$T/agy-home/.gemini/antigravity-cli" 2>/dev/null || stat -f %Lp "$T/agy-home/.gemini/antigravity-cli")" = 700 ] && [ "$(stat -c %a "$T/agy-home/.gemini/antigravity-cli/settings.json" 2>/dev/null || stat -f %Lp "$T/agy-home/.gemini/antigravity-cli/settings.json")" = 600 ] && grep -q "\"agentMode\": \"auto\"" "$T/agy-home/.gemini/antigravity-cli/settings.json"'
 printf '{"agentMode":"plan"}\n' >"$T/agy-home/.gemini/antigravity-cli/settings.json"
 : >"$T/calls"
-HOME="$T/agy-home" PATH="$T/agy-bin:$PATH" bash "$repo/tree/usr/bin/agy" --continue >"$T/out" 2>&1
+AGY_AUTO=1 HOME="$T/agy-home" PATH="$T/agy-bin:$PATH" bash "$repo/tree/usr/bin/agy" --continue >"$T/out" 2>&1
 rc=$?
 want "later agy runs skip curl and preserve user settings" '[ $rc = 0 ] && ! grep -q "^curl " "$T/calls" && grep -qx "agy --continue" "$T/calls" && grep -q "\"plan\"" "$T/agy-home/.gemini/antigravity-cli/settings.json"'
 

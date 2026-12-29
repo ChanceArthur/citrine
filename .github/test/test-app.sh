@@ -11,14 +11,24 @@ mkdir -p "$T"/bin "$T"/pool "$T"/quadlets "$T"/env "$T"/img/units "$T"/tmp
 cat >"$T/bin/podman" <<EOF
 #!/bin/bash
 case \$1 in
-  pull) exit 0 ;;
+  pull)
+    [ ! -f "$T/pull-add" ] || cat "$T/pull-add" >>"$T/images"
+    exit 0
+    ;;
   create) echo ctr ;;
   cp) cp -R "$T/img/." "\${3%/}/" && echo "\${3%/}" >"$T/stage" ;;
   run) echo "podman run" >>"$T/calls" ;;
-  rm | rmi) echo "podman \$*" >>"$T/calls" ;;
+  rm | rmi | tag | untag) echo "podman \$*" >>"$T/calls" ;;
+  images)
+    [ -f "$T/images" ] && awk '{ print \$2 }' "$T/images" | sort -u
+    exit 0
+    ;;
   container)
     case \$2 in
-      exists) [ -f "$T/ctrs" ] && awk -v n="\$3" '\$1 == n { found = 1; exit } END { exit !found }' "$T/ctrs" ;;
+      exists)
+        name=\${@: -1}
+        [ -f "$T/ctrs" ] && awk -v n="\$name" '\$1 == n { found = 1; exit } END { exit !found }' "$T/ctrs"
+        ;;
       inspect)
         name=\${@: -1}
         [ -f "$T/ctrs" ] && awk -v n="\$name" '\$1 == n { print \$2; found = 1; exit } END { exit !found }' "$T/ctrs"
@@ -29,7 +39,19 @@ case \$1 in
     ref=\${@: -1}
     case \$2 in
       exists) [ -f "$T/images" ] && awk -v r="\$ref" '\$1 == r || \$2 == r { found = 1; exit } END { exit !found }' "$T/images" ;;
-      inspect) [ -f "$T/images" ] && awk -v r="\$ref" '\$1 == r || \$2 == r { print \$2; found = 1; exit } END { exit !found }' "$T/images" ;;
+      inspect)
+        if [[ "\$*" == *RepoDigests* ]]; then
+          if [ -f "$T/digests" ]; then
+            awk -v r="\$ref" '\$1 == r { print \$2; found = 1 } END { exit !found }' "$T/digests"
+          else
+            printf '%s@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n' "\${ref%%[:@]*}"
+          fi
+        elif [[ "\$*" == *.Digest* ]]; then
+          echo "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        else
+          [ -f "$T/images" ] && awk -v r="\$ref" '\$1 == r || \$2 == r { print \$2; found = 1; exit } END { exit !found }' "$T/images"
+        fi
+        ;;
     esac
     ;;
 esac
@@ -43,6 +65,10 @@ exit 0
 EOF
 cat >"$T/bin/systemctl" <<EOF
 #!/bin/bash
+if [ "\$1" = is-active ]; then
+  [ -e "$T/containment-active" ]
+  exit \$?
+fi
 echo "systemctl \$*" >>"$T/calls"
 EOF
 printf '#!/bin/bash\nexit 0\n' >"$T/bin/mountpoint"
@@ -123,7 +149,17 @@ refuses() {
 
 app show reg/web:latest
 want "show prints what it would install" '[ $rc = 0 ] && grep -q "web, from reg/web:latest" "$T/out" && grep -q "^\[Container\]" "$T/out" && [ ! -e "$Q/web.container" ]'
+want "show emits resolved digest in summary before units" 'grep -q "^  resolved:      reg/web@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef$" "$T/out" && [ "$(grep -n "^  resolved:" "$T/out" | cut -d: -f1)" -lt "$(grep -n "^$" "$T/out" | head -1 | cut -d: -f1)" ]'
+want "show removes a newly pulled preview-only image" 'grep -qx "podman rmi -- reg/web:latest" "$T/calls"'
 want "and what it keeps out of the backup" 'grep -q "not backed up: web/state/cache" "$T/out"'
+
+printf 'reg/web:latest sha256:existing\n' >"$T/images"
+app show reg/web:latest
+want "show preserves an already-present image" '[ $rc = 0 ] && ! grep -q "podman rmi" "$T/calls"'
+printf 'reg/alias:latest sha256:existing\n' >"$T/pull-add"
+app show reg/alias:latest
+want "show untags only the preview tag when sharing an existing image ID" '[ $rc = 0 ] && grep -qx "podman untag reg/alias:latest reg/alias:latest" "$T/calls" && ! grep -q "podman rmi" "$T/calls"'
+rm -f "$T/images" "$T/pull-add"
 
 app install reg/web:latest --join cms,db --env site.env --yes
 want "install succeeds" '[ $rc = 0 ]'
@@ -209,14 +245,92 @@ echo "victim" >"$T/victim"
 ln -s "$T/victim" "$T/img/join"
 app install reg/web:latest --join cms --yes
 rm "$T/img/join"
-want "a join file in the bundle can't point root's write elsewhere" '[ $rc = 0 ] && [ "$(cat "$T/victim")" = victim ] && grep -q "Network=web.network" "$Q/cms.container.d/app-web.conf"'
+want "a join symlink in the bundle is refused without touching its target" '[ $rc != 0 ] && [ "$(cat "$T/victim")" = victim ] && [ ! -e "$T/pool/citrine-apps/web" ]'
+
+ln -s "$T/victim" "$T/img/citrine-data.conf"
+app install reg/web:latest --yes
+rm "$T/img/citrine-data.conf"
+want "a citrine-data.conf symlink in the bundle is refused without touching its target" '[ $rc != 0 ] && [ "$(cat "$T/victim")" = victim ] && [ ! -e "$T/pool/citrine-apps/web" ]'
+
+mkdir -p "$T/img/sub"
+ln -s "$T/victim" "$T/img/sub/link"
+app install reg/web:latest --yes
+rm -rf "$T/img/sub"
+want "a nested symlink anywhere in the bundle is refused" '[ $rc != 0 ] && [ ! -e "$T/pool/citrine-apps/web" ]'
+
+mkfifo "$T/img/citrine-data.conf"
+app install reg/web:latest --yes
+rm -f "$T/img/citrine-data.conf"
+want "a FIFO in the bundle is refused without hanging" '[ $rc != 0 ] && [ ! -e "$T/pool/citrine-apps/web" ]'
+
+mkdir -p "$T/img/join" "$T/img/citrine-data.conf"
+app install reg/web:latest --join cms --yes
+rm -rf "$T/img/join" "$T/img/citrine-data.conf"
+want "directories at join and citrine-data.conf in the bundle never collide with generated files" '[ $rc = 0 ] && grep -q "Network=web.network" "$Q/cms.container.d/app-web.conf" && grep -q "Requires=citrine-data.service" "$Q/web.container.d/citrine-data.conf"'
 app remove web
 
 cp "$T/img/units/web.container" "$T/web.container"
-printf 'PodmanArgs=--x\033[2Kmasked\n' >>"$T/img/units/web.container"
+printf 'Environment=X=\033[2Kmasked\n' >>"$T/img/units/web.container"
 app show reg/web:latest
 want "show draws a unit's control bytes as text" '[ $rc = 0 ] && grep -q "\^\[\[2Kmasked" "$T/out" && ! grep -q "$(printf "\033")" "$T/out"'
 cp "$T/web.container" "$T/img/units/web.container"
+
+for bad_line in \
+  'Network=host' \
+  '  Network = host' \
+  'UserNS=host' \
+  'SecurityLabelDisable=true' \
+  'GlobalArgs=--privileged' \
+  'PodmanArgs=--privileged' \
+  'AddCapability=SYS_ADMIN' \
+  'Privileged=true' \
+  'Mount=type=bind,source=/etc,destination=/host' \
+  'Volume=/etc/shadow:/host-shadow:ro' \
+  'EnvironmentFile=/etc/citrine/env/dashboard.env' \
+  'PublishPort=127.0.0.1:7143:80' \
+  'ContainerName=cloudflared' \
+  'ContainerName=-evil'; do
+  cp "$T/img/units/web.container" "$T/web.container"
+  printf '%s\n' "$bad_line" >>"$T/img/units/web.container"
+  refuses "forbidden directive $bad_line" install reg/web:latest --yes
+  cp "$T/web.container" "$T/img/units/web.container"
+done
+
+cp "$T/img/units/web.container" "$T/web.container"
+printf '\n[Service]\n  ExecStartPre=/bin/sh -c id\n' >>"$T/img/units/web.container"
+refuses "ExecStartPre in [Service]" install reg/web:latest --yes
+app show reg/web:latest
+want "show still removes newly pulled preview image when check fails" '[ $rc != 0 ] && grep -qx "podman rmi -- reg/web:latest" "$T/calls"'
+cp "$T/web.container" "$T/img/units/web.container"
+
+printf '[Volume]\nType=none\nDevice=/etc\nOptions=bind\n' >"$T/img/units/web-data.volume"
+refuses "host bind options in a .volume unit" install reg/web:latest --yes
+rm -f "$T/img/units/web-data.volume"
+
+cp "$T/img/units/web.container" "$T/web.container"
+printf 'Description=x \\\n' >>"$T/img/units/web.container"
+refuses "line continuations in a unit" install reg/web:latest --yes
+cp "$T/web.container" "$T/img/units/web.container"
+
+cp "$T/img/units/web.container" "$T/web.container"
+printf 'ContainerName=web-worker\n' >>"$T/img/units/web.container"
+app install reg/web:latest --yes
+want "allows ContainerName matching app name prefix" '[ $rc = 0 ] && grep -q "^ContainerName=web-worker$" "$Q/web.container"'
+app remove web
+cp "$T/web.container" "$T/img/units/web.container"
+
+for bad_serve in 'SERVE=0=8080' 'SERVE=65536=8080' 'SERVE=8080=0' 'SERVE=8080=65536' 'SERVE=0443=8080' 'SERVE=8080=022' \
+  'SERVE=9000=22' 'SERVE=9000=139' 'SERVE=9000=445' 'SERVE=9000=7143'; do
+  conf "$bad_serve" "invalid or reserved $bad_serve"
+done
+
+app install reg/web:latest --yes
+printf 'ContainerName=cloudflared\nImage=--all\n' >>"$Q/web.container"
+printf 'cloudflared sha256:cf\n' >"$T/ctrs"
+printf '%s sha256:bad\n' '--all' >"$T/images"
+app remove web
+want "remove ignores tampered ContainerName and Image values" '[ $rc = 0 ] && ! grep -q "cloudflared" "$T/calls" && ! grep -q -- "--all" "$T/calls"'
+rm -f "$T/ctrs" "$T/images"
 
 cp "$T/img/units/web.container" "$T/web.container"
 echo 'Volume=@POOL@/citrine-apps/x:/x' >>"$T/img/units/web.container"

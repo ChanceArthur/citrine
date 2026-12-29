@@ -13,7 +13,6 @@ import (
 	"testing"
 	"time"
 
-	tea "charm.land/bubbletea/v2"
 	"github.com/coder/websocket"
 )
 
@@ -24,6 +23,7 @@ type fakeCF struct {
 	server  *httptest.Server
 	life    time.Duration
 	silent  bool
+	wsProto string
 }
 
 func (f *fakeCF) visit(ray string) []byte {
@@ -44,7 +44,9 @@ func (f *fakeCF) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.created++
 		n := f.created
 		f.mu.Unlock()
-		url := "ws" + strings.TrimPrefix(f.server.URL, "http") + fmt.Sprintf("/ws/%d", n)
+		scheme := cmp.Or(f.wsProto, "wss")
+		rest := strings.TrimPrefix(strings.TrimPrefix(f.server.URL, "https"), "http")
+		url := scheme + rest + fmt.Sprintf("/ws/%d", n)
 		fmt.Fprintf(w, `{"result":{"id":"t%d","url":%q,"expires_at":%q}}`, n, url, time.Now().Add(cmp.Or(f.life, 500*time.Millisecond)).Format(time.RFC3339Nano))
 	case r.Method == http.MethodDelete:
 		f.mu.Lock()
@@ -89,12 +91,26 @@ func (s *syncBuffer) String() string {
 	return s.b.String()
 }
 
+func useTestCFClient(t *testing.T, srv *httptest.Server) {
+	t.Helper()
+	oldAPI, oldClient := cfAPI, cfHTTPClient
+	c := *srv.Client()
+	c.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
+	cfAPI = srv.URL
+	cfHTTPClient = &c
+	t.Cleanup(func() {
+		cfAPI = oldAPI
+		cfHTTPClient = oldClient
+	})
+}
+
 func TestTailRenewsBeforeExpiryAndWritesEachVisitOnce(t *testing.T) {
-	defer func(old string) { cfAPI = old }(cfAPI)
 	f := &fakeCF{}
-	f.server = httptest.NewServer(f)
+	f.server = httptest.NewTLSServer(f)
 	defer f.server.Close()
-	cfAPI = f.server.URL
+	useTestCFClient(t, f.server)
 
 	var out syncBuffer
 	tl := &tailer{worker: "citrine-shield", token: "x", account: "acct", out: &out, seen: map[string]time.Time{}, lines: make(chan []byte, 64)}
@@ -131,12 +147,12 @@ func TestTailRenewsBeforeExpiryAndWritesEachVisitOnce(t *testing.T) {
 }
 
 func TestTailReopensWhenPingsGoUnanswered(t *testing.T) {
-	defer func(old string, every, wait time.Duration) { cfAPI, pingEvery, pongWait = old, every, wait }(cfAPI, pingEvery, pongWait)
+	defer func(every, wait time.Duration) { pingEvery, pongWait = every, wait }(pingEvery, pongWait)
 	pingEvery, pongWait = 20*time.Millisecond, 20*time.Millisecond
 	for _, silent := range []bool{false, true} {
 		f := &fakeCF{life: time.Hour, silent: silent}
-		f.server = httptest.NewServer(f)
-		cfAPI = f.server.URL
+		f.server = httptest.NewTLSServer(f)
+		useTestCFClient(t, f.server)
 		tl := &tailer{worker: "citrine-shield", token: "x", account: "acct", out: &syncBuffer{}, seen: map[string]time.Time{}, lines: make(chan []byte, 64)}
 		ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 		if err := tl.run(ctx); err != nil {
@@ -155,6 +171,47 @@ func TestTailReopensWhenPingsGoUnanswered(t *testing.T) {
 		case deleted != created:
 			t.Fatalf("made %d tails but deleted %d", created, deleted)
 		}
+	}
+}
+
+func TestTailRejectsNonWSSURL(t *testing.T) {
+	f := &fakeCF{wsProto: "ws"}
+	f.server = httptest.NewTLSServer(f)
+	defer f.server.Close()
+	useTestCFClient(t, f.server)
+
+	tl := &tailer{worker: "citrine-shield", token: "x", account: "acct", out: &syncBuffer{}, seen: map[string]time.Time{}, lines: make(chan []byte, 1)}
+	_, _, err := tl.open(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "non-wss") {
+		t.Fatalf("want non-wss error, got %v", err)
+	}
+	f.mu.Lock()
+	deleted := len(f.deleted)
+	f.mu.Unlock()
+	if deleted != 1 {
+		t.Fatalf("tail session leaked on rejected ws:// URL: deleted=%d", deleted)
+	}
+}
+
+func TestCFClientDisablesRedirects(t *testing.T) {
+	redirected := false
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/target" {
+			redirected = true
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		http.Redirect(w, r, "/target", http.StatusFound)
+	}))
+	defer srv.Close()
+	useTestCFClient(t, srv)
+
+	err := cfCall(context.Background(), "secret-token", http.MethodGet, "/zones/z1", nil, nil)
+	if err == nil {
+		t.Fatal("cfCall unexpectedly succeeded on redirect")
+	}
+	if redirected {
+		t.Fatal("cfCall followed redirect and risked leaking bearer token")
 	}
 }
 
@@ -328,23 +385,16 @@ func TestTrafficQueryAndParseRespectIncludeBots(t *testing.T) {
 	}
 }
 
-func TestAllowedTabFiltersBotsByDefaultAndTogglesWithB(t *testing.T) {
-	a := newApp(config{"SHIELD": "yes"}, false)
-	a.w, a.h = 120, 40
-	var al *allowedTab
-	for i, tb := range a.tabs {
-		if x, ok := tb.(*allowedTab); ok {
-			al = x
-			a.cur = i
-		}
-	}
-	if al == nil {
-		t.Fatal("allowedTab not registered when SHIELD=yes")
-	}
+func TestAllowedDTOFiltersBotsByDefaultAndIncludesWhenEnabled(t *testing.T) {
+	h := newHub(config{"SHIELD": "yes"})
 	now := time.Now()
-	a.s.traffic.set(traffic{requests: 4, visits: 1, bytes: 400, botReqs: 20, bots: []count{{label: "Search Engine Crawler", n: 20}}}, nil)
-	a.s.trafficAll.set(traffic{requests: 24, visits: 6, pageViews: 9, bytes: 2400, botReqs: 20, bots: []count{{label: "Search Engine Crawler", n: 20}}}, nil)
-	a.s.visits.set(visits{
+	var trHuman, trAll result[traffic]
+	trHuman.set(traffic{requests: 4, visits: 1, bytes: 400, botReqs: 20, bots: []count{{label: "Search Engine Crawler", n: 20}}}, nil)
+	trAll.set(traffic{requests: 24, visits: 6, pageViews: 9, bytes: 2400, botReqs: 20, bots: []count{{label: "Search Engine Crawler", n: 20}}}, nil)
+	h.s.traffic[trafficKey{window: "24h", bots: false}] = trHuman
+	h.s.traffic[trafficKey{window: "24h", bots: true}] = trAll
+	var vr result[visits]
+	vr.set(visits{
 		requests: 24, totalVisitors: 2,
 		visitors: []visitor{
 			{ip: "66.249.66.1", country: "US", agent: "Mozilla/5.0 (compatible; Googlebot/2.1)", last: now, requests: 20, bot: true},
@@ -356,26 +406,21 @@ func TestAllowedTabFiltersBotsByDefaultAndTogglesWithB(t *testing.T) {
 		},
 		lastLogged: now,
 	}, nil)
+	h.s.visits["24h"] = vr
 
-	v := al.view(a, 116, 36)
-	if strings.Contains(v, "66.249.66.1") || strings.Contains(v, "Verified bots") {
-		t.Fatalf("default allowed view leaked bot traffic:\n%s", v)
+	def := h.viewFor("allowed", "24h", false)
+	if !def.Meta.ShieldEnabled || def.Allowed == nil {
+		t.Fatalf("missing shield or allowed dto: %+v", def)
 	}
-	if !strings.Contains(v, "198.51.100.1") || !strings.Contains(v, "1 bot hidden") {
-		t.Fatalf("default allowed view missed human visitor or hidden count:\n%s", v)
+	if len(def.Allowed.Visits.Items) != 1 || def.Allowed.Visits.Items[0].IP != "198.51.100.1" || def.Allowed.Visits.HiddenBots != 1 {
+		t.Fatalf("default allowed visits leaked bots or missed human: %+v", def.Allowed.Visits)
 	}
-
-	al.key(a, tea.KeyPressMsg{Code: 'b', Text: "b"})
-	if !al.bots {
-		t.Fatal("b did not toggle bots on")
-	}
-	v = al.view(a, 116, 36)
-	if !strings.Contains(v, "66.249.66.1") || !strings.Contains(v, "Verified bots") || !strings.Contains(v, "9 page views") {
-		t.Fatalf("toggled allowed view missed bot traffic:\n%s", v)
+	if def.Allowed.Traffic.Requests != 4 {
+		t.Fatalf("default allowed traffic = %+v", def.Allowed.Traffic)
 	}
 
-	al.key(a, tea.KeyPressMsg{Code: 'b', Text: "b"})
-	if al.bots {
-		t.Fatal("second b did not toggle bots back off")
+	withBots := h.viewFor("allowed", "24h", true)
+	if len(withBots.Allowed.Visits.Items) != 2 || withBots.Allowed.Traffic.PageViews != 9 {
+		t.Fatalf("bots-enabled allowed view missed bots: %+v", withBots.Allowed)
 	}
 }

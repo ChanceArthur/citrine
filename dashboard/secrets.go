@@ -3,11 +3,7 @@ package main
 import (
 	"fmt"
 	"strings"
-
-	"charm.land/huh/v2"
 )
-
-const secretsPerPage = 5
 
 type secretKey struct {
 	name string
@@ -62,14 +58,6 @@ func secretCounts(groups []secretGroup) (set, empty int) {
 	return set, empty
 }
 
-func secretInput(name string, set bool, val *string) *huh.Input {
-	placeholder := "empty — leave it to skip"
-	if set {
-		placeholder = "set — leave it to keep"
-	}
-	return huh.NewInput().Title(name).Placeholder(placeholder).EchoMode(huh.EchoModePassword).Value(val).Validate(noNewline)
-}
-
 func noNewline(s string) error {
 	if strings.ContainsAny(s, "\r\n") {
 		return fmt.Errorf("use a single line")
@@ -86,21 +74,6 @@ func secretLine(name, v string) string {
 	return name + "=" + v + "\n"
 }
 
-func secretPages(groups []secretGroup, vals map[string]*string) []*huh.Group {
-	var pages []*huh.Group
-	for _, g := range groups {
-		for i := 0; i < len(g.keys); i += secretsPerPage {
-			var fields []huh.Field
-			for _, k := range g.keys[i:min(i+secretsPerPage, len(g.keys))] {
-				vals[k.name] = new(string)
-				fields = append(fields, secretInput(k.name, k.set, vals[k.name]))
-			}
-			pages = append(pages, huh.NewGroup(fields...).Description(g.note))
-		}
-	}
-	return pages
-}
-
 func secretBlock(groups []secretGroup, vals map[string]*string) string {
 	var b strings.Builder
 	for _, g := range groups {
@@ -115,10 +88,4 @@ func secretBlock(groups []secretGroup, vals map[string]*string) string {
 		}
 	}
 	return b.String()
-}
-
-func secretPaste(val *string) *huh.Text {
-	return huh.NewText().Title("Paste your secrets").
-		Description("KEY=value lines, as in a .env file. They show as you paste them, and a key left empty is skipped.").
-		CharLimit(0).ShowLineNumbers(false).Lines(12).Value(val)
 }

@@ -215,7 +215,7 @@ runin 'not-a-key' tailscale
 want "refuses something that isn't a key" '[ $rc != 0 ] && ! called "tailscale up"'
 
 reset
-for bad in 'http://x/y.git' 'git@x:y;rm' '--upload-pack=x' 'git@x:$(id)'; do
+for bad in 'http://x/y.git' 'git@x:y;rm' '--upload-pack=x' 'git@x:$(id)' 'git@-evil.com:me/site.git' 'ssh://git@-evil.com/me/site.git' 'https://-evil.com/me/site.git'; do
   run site "$bad"
   want "refuses the repository $bad" '[ $rc != 0 ] && [ ! -e "$T/etc/site.key" ]'
 done
@@ -262,7 +262,7 @@ want "finish refuses a site it can't read" '[ $rc != 0 ] && [ ! -e "$T/state/set
 
 ready
 PATH="$T/bin:$PATH" bash "$T/setup" boot >/dev/null 2>&1
-run finish
+SUDO_USER=me run finish
 want "finish grants sudo, closes ssh and starts first boot" '[ $rc = 0 ] && called "usermod -aG wheel me" && [ -e "$T/state/setup.done" ] && [ ! -e "$T/ssh/10-citrine-setup.conf" ] && called "firewall-cmd --remove-service=ssh" && called "systemctl start --no-block citrine-first-boot.service"'
 want "finish tries the site's env files before granting anything" 'before "site render" "usermod -aG wheel"'
 want "sudo comes before anything closes" 'before "usermod -aG wheel" "remove-service=ssh"'
@@ -273,6 +273,8 @@ reset
 run save
 want "save never records the temporary password" '[ ! -e "$T/pool/citrine-setup" ]'
 echo x >"$T/etc/site.key"; echo USER_NAME=old >"$T/etc/site.conf"; touch "$T/state/first-boot.done"
+SUDO_USER=me run save
+want "save refuses invocation via sudo" '[ $rc != 0 ] && [ ! -e "$T/pool/citrine-setup" ]'
 run save
 want "save works on a machine that's already set up, and drops an old login name" '[ $rc = 0 ] && [ -f "$T/pool/citrine-setup/hash" ] && ! grep -q USER_NAME "$T/pool/citrine-setup/site.conf"'
 

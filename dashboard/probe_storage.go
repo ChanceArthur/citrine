@@ -392,7 +392,7 @@ func str(p *string) string {
 }
 
 func readDisks(poolLabel, backupLabel string) ([]disk, error) {
-	out, err := run(10*time.Second, "lsblk", "-J", "-b", "-o", "NAME,PATH,SIZE,TYPE,TRAN,RM,ROTA,MODEL,SERIAL,LABEL,FSTYPE,MOUNTPOINTS")
+	out, err := run(10*time.Second, sysBin("lsblk"), "-J", "-b", "-o", "NAME,PATH,SIZE,TYPE,TRAN,RM,ROTA,MODEL,SERIAL,LABEL,FSTYPE,MOUNTPOINTS")
 	if err != nil {
 		return nil, err
 	}

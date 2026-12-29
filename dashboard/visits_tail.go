@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -52,7 +53,7 @@ func cfCall(ctx context.Context, token, method, path string, body any, into any)
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("User-Agent", userAgent)
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := cfHTTPClient.Do(req)
 	if err != nil {
 		return err
 	}
@@ -106,7 +107,13 @@ func (t *tailer) open(ctx context.Context) (tailSession, *websocket.Conn, error)
 		return tailSession{}, nil, errors.New("Cloudflare returned a tail without an id or url")
 	}
 	session := tailSession{s.ID, s.URL, s.ExpiresAt}
+	u, err := url.Parse(s.URL)
+	if err != nil || !strings.EqualFold(u.Scheme, "wss") || u.Host == "" {
+		t.close(session, nil)
+		return tailSession{}, nil, errors.New("Cloudflare returned a non-wss tail url")
+	}
 	conn, _, err := websocket.Dial(openCtx, s.URL, &websocket.DialOptions{
+		HTTPClient:   cfHTTPClient,
 		Subprotocols: []string{"trace-v1"},
 		HTTPHeader:   http.Header{"User-Agent": {userAgent}},
 	})

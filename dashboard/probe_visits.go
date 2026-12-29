@@ -62,7 +62,7 @@ func readVisits(window time.Duration) (visits, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	since := time.Now().Add(-window)
-	cmd := command(ctx, "journalctl", "--user", "-u", "citrine-visits.service", "--no-pager", "-o", "cat",
+	cmd := command(ctx, sysBin("journalctl"), "--user", "--unit=citrine-visits.service", "--no-pager", "-o", "cat",
 		"--since", "@"+strconv.FormatInt(since.Unix(), 10))
 	out, err := cmd.StdoutPipe()
 	if err != nil {

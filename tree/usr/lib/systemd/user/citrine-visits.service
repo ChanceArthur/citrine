@@ -1,5 +1,7 @@
 [Unit]
 Description=Log the site's visits from the shield Worker's tail
+ConditionUser=1001
+ConditionPathExists=/var/lib/citrine/setup.done
 
 [Service]
 ExecStart=/usr/bin/dashboard --visits

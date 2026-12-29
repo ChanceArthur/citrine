@@ -1,21 +1,28 @@
 #!/bin/bash
 set -euo pipefail
 
+[ "$(id -u)" -ne 0 ] || { echo "agy: refusing to run as root" >&2; exit 1; }
 [ -n "${HOME:-}" ] || { echo "agy: HOME is not set" >&2; exit 1; }
 
 bin=$HOME/.local/bin/agy
 if [ ! -x "$bin" ]; then
   rm -f "$bin"
   printf 'citrine: installing Antigravity CLI into %s\n' "$bin" >&2
-  curl -fsSL https://antigravity.google/cli/install.sh | bash
+  (
+    umask 077
+    tmp=$(mktemp)
+    trap 'rm -f "$tmp"' EXIT
+    curl -fsSL --proto '=https' --proto-redir '=https' --tlsv1.2 -o "$tmp" https://antigravity.google/cli/install.sh
+    bash "$tmp"
+  )
 fi
 [ -x "$bin" ] || { echo "agy: $bin wasn't installed" >&2; exit 1; }
 
 settings=$HOME/.gemini/antigravity-cli/settings.json
-if [ ! -e "$settings" ]; then
-  mkdir -p "${settings%/*}"
+if [ "${AGY_AUTO:-0}" = 1 ] && [ ! -e "$settings" ]; then
   (
     umask 077
+    mkdir -p "${settings%/*}"
     printf '{\n  "agentMode": "auto"\n}\n' >"$settings"
   )
 fi

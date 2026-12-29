@@ -1,6 +1,6 @@
 [Unit]
 Description=Keep Citrine's containers off the host's tailnet ports
-Before=user@1001.service
+Before=systemd-logind.service user@1001.service
 
 [Service]
 Type=oneshot

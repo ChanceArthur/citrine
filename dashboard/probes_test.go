@@ -4,11 +4,8 @@ import (
 	"math"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
-
-	tea "charm.land/bubbletea/v2"
 )
 
 const lsblkOut = `{ "blockdevices": [
@@ -245,8 +242,11 @@ func TestCommasMinInt(t *testing.T) {
 }
 
 func TestCmdNameAndOnTailnet(t *testing.T) {
-	if got := cmdName([]string{"sudo", "-S", "-p", "", "-v"}); got != "sudo" {
-		t.Fatalf("cmdName(sudo -S -p '' -v) = %q", got)
+	if got := cmdName([]string{"/usr/bin/sudo", "-S", "-p", "", "-v"}); got != "sudo" {
+		t.Fatalf("cmdName(/usr/bin/sudo -S -p '' -v) = %q", got)
+	}
+	if got := cmdName([]string{"/usr/bin/sudo", "-k", "-A", "--", "/usr/libexec/citrine/secrets", "set"}); got != "secrets" {
+		t.Fatalf("cmdName(/usr/bin/sudo -k -A -- secrets set) = %q", got)
 	}
 	if got := cmdName([]string{"sudo", "-n", "--", "/usr/libexec/citrine/look", "smart", "sda"}); got != "smart" {
 		t.Fatalf("cmdName(sudo -n -- look smart) = %q", got)
@@ -317,10 +317,9 @@ func TestReadAppsMapsContainerUnitsToApp(t *testing.T) {
 	}
 }
 
-func TestContainersTabRemoveKeyOnlyForInstalledApps(t *testing.T) {
-	a := newApp(config{}, false)
-	a.w, a.h = 100, 40
-	a.s.pods.set(podState{
+func TestContainersDTOExposesAppRemovalOnlyForInstalledApps(t *testing.T) {
+	h := newHub(config{})
+	h.s.pods.set(podState{
 		quadlets: []quadlet{
 			{unit: "cms.service", name: "cms", image: "ghcr.io/me/cms:latest"},
 			{unit: "web.service", name: "web", image: "reg/web:latest"},
@@ -335,34 +334,14 @@ func TestContainersTabRemoveKeyOnlyForInstalledApps(t *testing.T) {
 		},
 	}, nil)
 
-	ct := &containersTab{sel: 0}
-	for _, k := range ct.keys(a) {
-		if k.Help().Key == kRemove.Help().Key {
-			t.Fatal("site container should not offer remove key")
-		}
+	dto := h.viewFor("containers", "24h", false).Containers
+	if dto == nil || len(dto.Items) != 2 {
+		t.Fatalf("unexpected containers dto: %+v", dto)
 	}
-	if cmd := ct.key(a, tea.KeyPressMsg{Code: 'd', Text: "d"}); cmd != nil || a.dlg != nil {
-		t.Fatal("pressing d on a site container should do nothing")
+	if dto.Items[0].App != nil {
+		t.Fatal("site container should not carry app metadata")
 	}
-
-	ct.sel = 1
-	found := false
-	for _, k := range ct.keys(a) {
-		if k.Help().Key == kRemove.Help().Key {
-			found = true
-		}
-	}
-	if !found {
-		t.Fatal("installed app container should offer remove key")
-	}
-	pump(a, ct.key(a, tea.KeyPressMsg{Code: 'd', Text: "d"}))
-	if a.dlg == nil {
-		t.Fatal("pressing d on an installed app should open confirmation dialog")
-	}
-	view := a.dialogView()
-	for _, want := range []string{"Remove web?", "images", "cms", "pool"} {
-		if !strings.Contains(view, want) {
-			t.Errorf("dialog view missing %q:\n%s", want, view)
-		}
+	if dto.Items[1].App == nil || dto.Items[1].App.Name != "web" || len(dto.Items[1].App.Join) != 1 || dto.Items[1].App.Join[0] != "cms" {
+		t.Fatalf("installed app container missing app metadata: %+v", dto.Items[1].App)
 	}
 }

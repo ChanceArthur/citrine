@@ -340,7 +340,7 @@ case ${1:?usage: site sync [--no-build] | poll | apply | check | render} in
   sync)
     [ "${2:-}" != --no-build ] || nobuild=1
     fetch
-    /usr/libexec/citrine/setup save || true
+    env -u SUDO_USER /usr/libexec/citrine/setup save || true
     while :; do
       if [ "$(marker)" != "$(cat "$applied" 2>/dev/null)" ] || ! built; then
         apply

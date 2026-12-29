@@ -32,7 +32,7 @@ var unitProps = "Id,Description,LoadState,ActiveState,SubState,Result,UnitFileSt
 	"NextElapseUSecRealtime,LastTriggerUSec,Triggers,NRestarts"
 
 func systemctl(user bool, args ...string) []string {
-	cmd := []string{"systemctl"}
+	cmd := []string{sysBin("systemctl")}
 	if user {
 		cmd = append(cmd, "--user")
 	}
@@ -95,7 +95,7 @@ func pastRun(user bool, name string) outcome {
 	if ok {
 		return o
 	}
-	args := []string{"journalctl", "-o", "json", "--output-fields=MESSAGE_ID,UNIT_RESULT", "-n", "1", "--no-pager"}
+	args := []string{sysBin("journalctl"), "-o", "json", "--output-fields=MESSAGE_ID,UNIT_RESULT", "-n", "1", "--no-pager"}
 	if user {
 		args = append(args, "--user", "USER_UNIT="+name)
 	} else {
@@ -197,7 +197,7 @@ func unixStamp(v string) time.Time {
 }
 
 func listUnitFiles(user bool, patterns ...string) ([]string, error) {
-	args := append([]string{"list-unit-files", "--no-legend", "--plain", "--no-pager"}, patterns...)
+	args := append([]string{"list-unit-files", "--no-legend", "--plain", "--no-pager", "--"}, patterns...)
 	b, err := run(10*time.Second, systemctl(user, args...)...)
 	if err != nil {
 		return nil, err

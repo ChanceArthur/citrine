@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -11,15 +12,17 @@ import (
 )
 
 const (
-	defaultsPath = "/usr/lib/citrine/defaults.conf"
-	confPath     = "/etc/citrine/citrine.conf"
-	siteConf     = "/etc/citrine/site.conf"
-	confReader   = "/usr/lib/citrine/conf.sh"
-	dashboardEnv = "/etc/citrine/env/dashboard.env"
-	releasePath  = "/usr/lib/citrine-release"
-	stateDir     = "/var/lib/citrine"
-	quadletRoot  = "/etc/containers/systemd/users"
-	driveTag     = stateDir + "/last-drive-backup"
+	defaultsPath  = "/usr/lib/citrine/defaults.conf"
+	confPath      = "/etc/citrine/citrine.conf"
+	siteConf      = "/etc/citrine/site.conf"
+	confReader    = "/usr/lib/citrine/conf.sh"
+	dashboardEnv  = "/etc/citrine/env/dashboard.env"
+	releasePath   = "/usr/lib/citrine-release"
+	stateDir      = "/var/lib/citrine"
+	quadletRoot   = "/etc/containers/systemd/users"
+	driveTag      = stateDir + "/last-drive-backup"
+	dashboardPort = "7143"
+	defaultListen = "127.0.0.1:" + dashboardPort
 )
 
 var (
@@ -31,7 +34,7 @@ var (
 type config map[string]string
 
 func loadConfig() config {
-	out, err := exec.Command("env", "-i", "/bin/bash", "-c", "set -a && . "+defaultsPath+" && . "+confReader+" && conf_read "+confPath+" && for f in "+siteConf+" "+dashboardEnv+"; do if [ -r \"$f\" ]; then . \"$f\"; fi; done && exec env -0").Output()
+	out, err := exec.Command(sysBin("env"), "-i", "/bin/bash", "-c", "set -a && . "+defaultsPath+" && . "+confReader+" && conf_read "+confPath+" && for f in "+siteConf+" "+dashboardEnv+"; do if [ -r \"$f\" ]; then . \"$f\"; fi; done && exec /usr/bin/env -0").Output()
 	if err != nil {
 		return config{}
 	}
@@ -42,6 +45,16 @@ func loadConfig() config {
 		}
 	}
 	return c
+}
+
+func configStamp() string {
+	var b strings.Builder
+	for _, p := range []string{confPath, siteConf, dashboardEnv} {
+		if st, err := os.Stat(p); err == nil {
+			fmt.Fprintf(&b, "%s:%d:%d;", p, st.ModTime().UnixNano(), st.Size())
+		}
+	}
+	return b.String()
 }
 
 func (c config) uid() int {

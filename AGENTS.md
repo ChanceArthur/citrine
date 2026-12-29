@@ -7,6 +7,7 @@ Generic Fedora CoreOS image (`tree/`, `dashboard/`, `cloudflare/`) shared by eve
 ```bash
 ./.github/build/os.sh                                                      # build citrine:latest
 ./.github/build/iso.sh                                                     # build universal install ISO
+cd dashboard/web && npm ci && npm run build                                # build web UI assets
 cd dashboard && go vet ./... && test -z "$(gofmt -l .)" && go test ./...   # dashboard checks
 shellcheck -S warning <scripts>                                            # include conf.sh / common when touched
 for t in pool app setup secrets conf cloudflare; do bash .github/test/test-$t.sh; done  # bash 5+ (Homebrew on macOS)
@@ -20,7 +21,7 @@ Run the matching `.github/test/test-*.sh` (or the full loop) for any touched scr
 Read before editing; maintain quietly when facts change (fix what is wrong, don't pad):
 
 - [.agents/docs/citrine.md](.agents/docs/citrine.md) — `tree/`, `ignition/`, build/CI
-- [.agents/docs/dashboard.md](.agents/docs/dashboard.md) — `dashboard/`, login session
+- [.agents/docs/dashboard.md](.agents/docs/dashboard.md) — `dashboard/`, web server, setup TUI
 - [.agents/docs/cloudflare.md](.agents/docs/cloudflare.md) — `cloudflare/`, `tree/usr/libexec/citrine/cloudflare`
 
 ## Rules

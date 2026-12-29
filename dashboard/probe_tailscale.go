@@ -64,7 +64,7 @@ func (r rawPeer) peer() peer {
 }
 
 func tailscaleStatus() (tailnet, error) {
-	b, err := run(10*time.Second, "tailscale", "status", "--json")
+	b, err := run(10*time.Second, sysBin("tailscale"), "status", "--json")
 	if err != nil {
 		return tailnet{}, err
 	}

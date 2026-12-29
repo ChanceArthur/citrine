@@ -19,6 +19,12 @@ const cfGraphQL = "https://api.cloudflare.com/client/v4/graphql"
 
 const userAgent = "citrine-dashboard"
 
+var cfHTTPClient = &http.Client{
+	CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	},
+}
+
 var errNoToken = errors.New("no CF_API_TOKEN or CF_ZONE_ID in secrets.env")
 
 type shieldEvent struct {
@@ -145,7 +151,7 @@ func cfAsk(token, zone, query string, window time.Duration) ([]byte, time.Time, 
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("User-Agent", userAgent)
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := cfHTTPClient.Do(req)
 	if err != nil {
 		return nil, since, err
 	}

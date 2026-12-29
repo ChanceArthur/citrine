@@ -1,0 +1,12 @@
+[Unit]
+Description=Citrine web dashboard
+ConditionUser=1001
+ConditionPathExists=/var/lib/citrine/setup.done
+
+[Service]
+ExecStart=/usr/bin/dashboard
+Restart=on-failure
+RestartSec=5s
+
+[Install]
+WantedBy=default.target

@@ -237,7 +237,7 @@ join_tailnet() {
 
 set_site() {
   local repo=${1:-}
-  [[ $repo =~ ^(git@[A-Za-z0-9.-]+:|ssh://git@[A-Za-z0-9.-]+/|https://[A-Za-z0-9.-]+/)[A-Za-z0-9._/-]+$ ]] ||
+  [[ $repo =~ ^(git@[A-Za-z0-9][A-Za-z0-9.-]*:|ssh://git@[A-Za-z0-9][A-Za-z0-9.-]*/|https://[A-Za-z0-9][A-Za-z0-9.-]*/)[A-Za-z0-9._/-]+$ ]] ||
     die "use the repository's address, like git@github.com:you/site.git or https://github.com/you/site.git"
   conf_set SITE_REPO "$repo"
   if [[ $repo != https://* ]] && [ ! -e "$key" ]; then
@@ -311,6 +311,9 @@ case ${1:-} in
     still_pending
     finish
     ;;
-  save) save ;;
+  save)
+    [ -z "${SUDO_USER:-}" ] || die "setup save can't be run via sudo"
+    save
+    ;;
   *) die "$usage" ;;
 esac
