@@ -344,4 +344,17 @@ func TestContainersDTOExposesAppRemovalOnlyForInstalledApps(t *testing.T) {
 	if dto.Items[1].App == nil || dto.Items[1].App.Name != "web" || len(dto.Items[1].App.Join) != 1 || dto.Items[1].App.Join[0] != "cms" {
 		t.Fatalf("installed app container missing app metadata: %+v", dto.Items[1].App)
 	}
+
+	h.s.pods.val.ps = map[string]psEntry{
+		"cms": {State: "running", Status: "Up 1 hour"},
+	}
+	h.s.pending.set(map[string]string{"cms": "pending"}, nil)
+	h.s.failed.set([]failedUnit{{name: "citrine-backup.service"}}, nil)
+	sum := h.viewFor("logs", "24h", false).Summary
+	if !sum.ContainersReady || sum.ContainersTotal != 2 || sum.ContainersRunning != 1 || sum.ContainersPending != 1 || len(sum.ContainerList) != 2 {
+		t.Fatalf("unexpected container nav summary: %+v", sum)
+	}
+	if !sum.FailedReady || sum.FailedUnits != 1 {
+		t.Fatalf("unexpected failed units nav summary: %+v", sum)
+	}
 }

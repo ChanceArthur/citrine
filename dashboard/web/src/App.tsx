@@ -1,11 +1,12 @@
-import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ReactNode, Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, AuthRequiredError, apiGet, apiPost, setAuthLostHandler } from "./api";
-import { elapsedMs, spanSec } from "./format";
+import { elapsedMs, initials, pct, spanSec } from "./format";
 import {
   AuthStatusDTO,
   Level,
   LogLine,
   LogSourceDTO,
+  NavSummaryContainerDTO,
   StateDTO,
   SudoMode,
   TabId,
@@ -17,22 +18,39 @@ import {
 } from "./types";
 import {
   CitrineMark,
+  IconActivity,
+  IconAlertTriangle,
+  IconAnalytics,
+  IconBox,
+  IconCheckCircle,
+  IconCloudUpload,
+  IconGlobe,
+  IconHardDrive,
   IconHelp,
+  IconKey,
   IconList,
+  IconMenu,
   IconMoon,
+  IconOverview,
   IconRefresh,
+  IconScrollText,
+  IconSearch,
+  IconServer,
+  IconShield,
+  IconSidebar,
   IconSparkles,
   IconSun,
   IconTerminal,
   IconUnlock,
 } from "./components/Icons";
+import { CommandPalette } from "./components/CommandPalette";
 import { LoginView } from "./components/LoginView";
-import { ConfirmModal, HelpModal } from "./components/Modal";
+import { ConfirmModal, HelpModal, InstallAppModal, SecretsModal } from "./components/Modal";
 import { TasksDrawer } from "./components/TasksDrawer";
 const TerminalDrawer = lazy(() =>
   import("./components/TerminalDrawer").then((m) => ({ default: m.TerminalDrawer })),
 );
-import { Dot, LoadingState, Spinner } from "./components/Widgets";
+import { Badge, Dot, LoadingState, Spinner } from "./components/Widgets";
 import { OverviewTab } from "./tabs/OverviewTab";
 import { ContainersTab } from "./tabs/ContainersTab";
 import { ServicesTab } from "./tabs/ServicesTab";
@@ -49,22 +67,101 @@ type AuthChannelMsg = { type: "login" | "logout" | "refresh" };
 
 const AUTH_CHANNEL = "citrine-auth";
 
-const ALL_TABS: { id: TabId; label: string }[] = [
-  { id: "overview", label: "Overview" },
-  { id: "containers", label: "Containers" },
-  { id: "services", label: "Services" },
-  { id: "storage", label: "Storage" },
-  { id: "backups", label: "Backups" },
-  { id: "system", label: "System" },
-  { id: "network", label: "Network" },
-  { id: "allowed", label: "Allowed" },
-  { id: "blocked", label: "Blocked" },
-  { id: "logs", label: "Logs" },
+interface NavItemDef {
+  id: TabId;
+  group: string;
+  label: string;
+  title: string;
+  subtitle: string;
+  icon: ReactNode;
+}
+
+const ALL_NAV_ITEMS: NavItemDef[] = [
+  {
+    id: "overview",
+    group: "Monitor",
+    label: "Overview",
+    title: "System Overview",
+    subtitle: "Real-time host telemetry, subsystem health, active alerts, and scheduled jobs",
+    icon: <IconOverview size={17} />,
+  },
+  {
+    id: "containers",
+    group: "Workloads",
+    label: "Containers",
+    title: "Containers & Apps",
+    subtitle: "Rootless Podman quadlets, resource consumption, image updates, and Citrine apps",
+    icon: <IconBox size={17} />,
+  },
+  {
+    id: "services",
+    group: "Workloads",
+    label: "Services & Timers",
+    title: "Services & Scheduled Jobs",
+    subtitle: "Systemd timers, host daemons, and user-level units",
+    icon: <IconActivity size={17} />,
+  },
+  {
+    id: "storage",
+    group: "Infrastructure",
+    label: "Storage & Disks",
+    title: "Storage Pool & Physical Disks",
+    subtitle: "Btrfs RAID1 pool capacity, checksum scrubbing, and drive SMART telemetry",
+    icon: <IconHardDrive size={17} />,
+  },
+  {
+    id: "backups",
+    group: "Infrastructure",
+    label: "Backups",
+    title: "Backups & Recovery",
+    subtitle: "Cloudflare R2 snapshots, automatic USB drive backups, and database restoration",
+    icon: <IconCloudUpload size={17} />,
+  },
+  {
+    id: "system",
+    group: "Infrastructure",
+    label: "Host & OS",
+    title: "Host & Operating System",
+    subtitle: "Signed Fedora CoreOS deployments, OS updates, secrets vault, and power management",
+    icon: <IconServer size={17} />,
+  },
+  {
+    id: "network",
+    group: "Infrastructure",
+    label: "Network & Tailnet",
+    title: "Network & Tailnet Mesh",
+    subtitle: "Tailscale node identity, Serve HTTPS routes, physical interfaces, and connected peers",
+    icon: <IconGlobe size={17} />,
+  },
+  {
+    id: "allowed",
+    group: "Edge & Security",
+    label: "Traffic & Visitors",
+    title: "Edge Traffic & Visitors",
+    subtitle: "Cloudflare request analytics, cache efficiency, origin latency, and live visitor log",
+    icon: <IconAnalytics size={17} />,
+  },
+  {
+    id: "blocked",
+    group: "Edge & Security",
+    label: "WAF & Threats",
+    title: "WAF & Threat Mitigation",
+    subtitle: "Stopped requests, Cloudflare firewall rule hits, and edge security events",
+    icon: <IconShield size={17} />,
+  },
+  {
+    id: "logs",
+    group: "Observability",
+    label: "Journal Logs",
+    title: "Systemd Journal Explorer",
+    subtitle: "Live streaming system and workload logs with severity and unit filtering",
+    icon: <IconScrollText size={17} />,
+  },
 ];
 
 function initialTab(): TabId {
   const hash = window.location.hash.replace(/^#\/?/, "");
-  const found = ALL_TABS.find((t) => t.id === hash);
+  const found = ALL_NAV_ITEMS.find((t) => t.id === hash);
   return found ? found.id : "overview";
 }
 
@@ -72,6 +169,10 @@ function initialTheme(): "dark" | "light" {
   const saved = window.localStorage.getItem("citrine-theme");
   if (saved === "dark" || saved === "light") return saved;
   return window.matchMedia?.("(prefers-color-scheme: light)").matches ? "light" : "dark";
+}
+
+function initialSidebarCollapsed(): boolean {
+  return window.localStorage.getItem("citrine-sidebar") === "collapsed";
 }
 
 function openAuthChannel(): BroadcastChannel | null {
@@ -267,6 +368,7 @@ export function App() {
   if (authState === "loading") {
     return (
       <div className="login-shell">
+        <div className="login-ambient" aria-hidden="true" />
         <button
           type="button"
           className="btn btn-icon login-theme-btn"
@@ -277,11 +379,15 @@ export function App() {
           {theme === "dark" ? <IconSun /> : <IconMoon />}
         </button>
         <div className="login-card">
-          <div className="login-brand">
-            <CitrineMark size={32} />
-            <span className="wordmark login-wordmark">Citrine</span>
+          <div className="login-head">
+            <div className="login-emblem">
+              <CitrineMark size={36} />
+            </div>
+            <div className="login-title-wrap">
+              <h1 className="login-title">Citrine Console</h1>
+            </div>
           </div>
-          <LoadingState label="Checking session…" />
+          <LoadingState label="Verifying session…" />
         </div>
       </div>
     );
@@ -339,13 +445,20 @@ function DashboardApp({
   const [windowId, setWindowId] = useState<WindowId>("24h");
   const [bots, setBots] = useState(false);
 
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(initialSidebarCollapsed);
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+
   const [state, setState] = useState<StateDTO | null>(null);
   const [tasks, setTasks] = useState<TaskDTO[]>([]);
   const [connected, setConnected] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [tailscaleUser, setTailscaleUser] = useState<TailscaleUser | null>(null);
   const [locking, setLocking] = useState(false);
 
+  const [paletteOpen, setPaletteOpen] = useState(false);
   const [tasksOpen, setTasksOpen] = useState(false);
+  const [secretsOpen, setSecretsOpen] = useState(false);
+  const [installAppOpen, setInstallAppOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
   const [agyConfirmOpen, setAgyConfirmOpen] = useState(false);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
@@ -353,8 +466,10 @@ function DashboardApp({
   const [terminals, setTerminals] = useState<TerminalSpec[]>([]);
   const [activeTermId, setActiveTermId] = useState<string | null>(null);
   const [termOpen, setTermOpen] = useState(false);
+  const [termOffset, setTermOffset] = useState(0);
 
   const [pendingLogSource, setPendingLogSource] = useState<LogSourceDTO | null>(null);
+  const [focusContainer, setFocusContainer] = useState<string | null>(null);
   const [nowTick, setNowTick] = useState(() => Date.now());
 
   const toastIdRef = useRef(0);
@@ -362,10 +477,28 @@ function DashboardApp({
   const lastExpiryCheckRef = useRef(0);
 
   const shieldEnabled = state?.meta.shieldEnabled ?? true;
-  const tabs = useMemo(
-    () => (shieldEnabled ? ALL_TABS : ALL_TABS.filter((t) => t.id !== "allowed")),
+  const navItems = useMemo(
+    () => (shieldEnabled ? ALL_NAV_ITEMS : ALL_NAV_ITEMS.filter((t) => t.id !== "allowed")),
     [shieldEnabled],
   );
+
+  const activeNav = useMemo(
+    () => navItems.find((n) => n.id === tab) ?? navItems[0],
+    [navItems, tab],
+  );
+
+  const navigate = useCallback((nextTab: TabId) => {
+    setTab(nextTab);
+    setMobileNavOpen(false);
+  }, []);
+
+  const toggleSidebar = useCallback(() => {
+    setSidebarCollapsed((prev) => {
+      const next = !prev;
+      window.localStorage.setItem("citrine-sidebar", next ? "collapsed" : "expanded");
+      return next;
+    });
+  }, []);
 
   useEffect(() => {
     if (!shieldEnabled && tab === "allowed") {
@@ -380,8 +513,8 @@ function DashboardApp({
 
   useEffect(() => {
     const site = state?.meta.site;
-    document.title = site ? `Citrine · ${site}` : "Citrine";
-  }, [state?.meta.site]);
+    document.title = site ? `${activeNav.label} · ${site} — Citrine` : `${activeNav.label} — Citrine`;
+  }, [state?.meta.site, activeNav.label]);
 
   useEffect(() => {
     if (window.location.hash !== `#${tab}`) {
@@ -400,7 +533,30 @@ function DashboardApp({
     setToasts((prev) => [...prev.slice(-3), { id, level, text }]);
     setTimeout(() => {
       setToasts((prev) => prev.filter((t) => t.id !== id));
-    }, 6000);
+    }, 5500);
+  }, []);
+
+  const mergeIncomingState = useCallback((next: StateDTO) => {
+    setState((prev) => {
+      if (!prev) return next;
+      return {
+        ...prev,
+        ...next,
+        summary: next.summary ?? prev.summary,
+        overview: next.overview ?? prev.overview,
+        containers: next.containers ?? prev.containers,
+        services: next.services ?? prev.services,
+        storage: next.storage ?? prev.storage,
+        backups: next.backups ?? prev.backups,
+        system: next.system ?? prev.system,
+        network: next.network ?? prev.network,
+        allowed:
+          prev.window === next.window && prev.bots === next.bots
+            ? (next.allowed ?? prev.allowed)
+            : next.allowed,
+        blocked: prev.window === next.window ? (next.blocked ?? prev.blocked) : next.blocked,
+      };
+    });
   }, []);
 
   useEffect(() => {
@@ -411,7 +567,7 @@ function DashboardApp({
           `/api/state?tab=${encodeURIComponent(tab)}&window=${encodeURIComponent(windowId)}&bots=${bots ? "1" : "0"}`,
         );
         if (!active) return;
-        setState(res);
+        mergeIncomingState(res);
         setTasks(res.tasks ?? []);
         onSyncAuth(res.meta?.sudoMode, res.sudoUnlocked, res.sudoExpiresAt);
         if (res.tailscaleUser) setTailscaleUser(res.tailscaleUser);
@@ -464,7 +620,7 @@ function DashboardApp({
       try {
         const next = JSON.parse((ev as MessageEvent).data) as StateDTO;
         markConnected();
-        setState(next);
+        mergeIncomingState(next);
         if (next.tasks) {
           setTasks(next.tasks);
         }
@@ -487,7 +643,9 @@ function DashboardApp({
         const msg = JSON.parse((ev as MessageEvent).data) as { id: number; line: LogLine };
         setTasks((prev) =>
           prev.map((t) =>
-            t.id === msg.id ? { ...t, lines: [...t.lines.slice(-3999), msg.line], last: msg.line.text } : t,
+            t.id === msg.id
+              ? { ...t, lines: [...t.lines.slice(-3999), msg.line], last: msg.line.text }
+              : t,
           ),
         );
       } catch {
@@ -518,7 +676,7 @@ function DashboardApp({
       if (lostTimer) clearTimeout(lostTimer);
       es.close();
     };
-  }, [tab, windowId, bots, notify, onRefreshAuth]);
+  }, [tab, windowId, bots, notify, onRefreshAuth, mergeIncomingState]);
 
   useEffect(() => {
     if (!sudoUnlocked || !sudoExpiresAt) return;
@@ -577,11 +735,13 @@ function DashboardApp({
       ]);
       setActiveTermId(id);
       setTermOpen(true);
+      setMobileNavOpen(false);
     },
     [],
   );
 
   const triggerAgy = useCallback(() => {
+    setMobileNavOpen(false);
     if (state?.meta.agyInstalled) {
       openTerminal("agy");
     } else {
@@ -602,7 +762,8 @@ function DashboardApp({
   }, []);
 
   const handleRefresh = useCallback(() => {
-    notify("none", "Refreshing");
+    setRefreshing(true);
+    setTimeout(() => setRefreshing(false), 650);
     void apiPost("/api/refresh", { tab, window: windowId, bots }).catch((e) => {
       if (e instanceof AuthRequiredError) return;
       if (e instanceof ApiError && e.status === 429) {
@@ -614,10 +775,16 @@ function DashboardApp({
   const handleOpenLogs = useCallback((src: LogSourceDTO) => {
     setPendingLogSource(src);
     setTab("logs");
+    setMobileNavOpen(false);
   }, []);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setPaletteOpen((o) => !o);
+        return;
+      }
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       const target = e.target as HTMLElement | null;
       if (
@@ -630,7 +797,7 @@ function DashboardApp({
       ) {
         return;
       }
-      if (agyConfirmOpen || helpOpen) return;
+      if (paletteOpen || agyConfirmOpen || helpOpen || secretsOpen || installAppOpen) return;
 
       if (e.key === "?") {
         e.preventDefault();
@@ -650,18 +817,30 @@ function DashboardApp({
         }
       } else if (/^[0-9]$/.test(e.key)) {
         const idx = e.key === "0" ? 9 : Number(e.key) - 1;
-        if (idx >= 0 && idx < tabs.length) {
+        if (idx >= 0 && idx < navItems.length) {
           e.preventDefault();
-          setTab(tabs[idx].id);
+          navigate(navItems[idx].id);
         }
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [tabs, handleRefresh, terminals.length, openTerminal, agyConfirmOpen, helpOpen]);
+  }, [
+    navItems,
+    navigate,
+    handleRefresh,
+    terminals.length,
+    openTerminal,
+    paletteOpen,
+    agyConfirmOpen,
+    helpOpen,
+    secretsOpen,
+    installAppOpen,
+  ]);
 
-  const runningTasks = tasks.filter((t) => t.running);
+  const runningTasks = useMemo(() => tasks.filter((t) => t.running), [tasks]);
   const meta = state?.meta;
+  const summary = state?.summary;
   const effectiveMode = meta?.sudoMode ?? authMode;
   const canMutateSecrets = effectiveMode === "free" || sudoUnlocked;
 
@@ -688,238 +867,502 @@ function DashboardApp({
     return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
   }, [nowTick, meta?.timezone]);
 
+  const paletteContainers = useMemo<NavSummaryContainerDTO[]>(() => {
+    if (state?.containers?.items?.length) {
+      return state.containers.items.map((c) => ({
+        name: c.name,
+        unit: c.unit,
+        running: c.running,
+        level: c.level,
+      }));
+    }
+    return summary?.containerList ?? [];
+  }, [state?.containers?.items, summary?.containerList]);
+
+  const renderNavBadge = (id: TabId) => {
+    if (!summary) return null;
+    switch (id) {
+      case "containers": {
+        if (!summary.containersReady) return null;
+        if (summary.containersSick > 0) {
+          return (
+            <span className={`nav-pill ${summary.containersLevel}`}>
+              {summary.containersRunning}/{summary.containersTotal}
+            </span>
+          );
+        }
+        if (summary.containersPending > 0) {
+          return <span className="nav-pill info">{summary.containersPending} new</span>;
+        }
+        if (summary.containersTotal > 0) {
+          return (
+            <span className="nav-pill neutral">
+              {summary.containersRunning}/{summary.containersTotal}
+            </span>
+          );
+        }
+        return null;
+      }
+      case "services": {
+        if (summary.failedReady && summary.failedUnits > 0) {
+          return <span className="nav-pill bad">{summary.failedUnits}</span>;
+        }
+        return null;
+      }
+      case "storage": {
+        if (summary.scrubActive) {
+          return <span className="nav-pill info">Scrub</span>;
+        }
+        if (summary.poolReady && (summary.poolLevel === "bad" || summary.poolLevel === "warn")) {
+          return <Dot level={summary.poolLevel} />;
+        }
+        if (summary.poolReady && summary.poolMounted) {
+          return <span className="nav-pill neutral">{pct(summary.poolFrac)}</span>;
+        }
+        return null;
+      }
+      case "backups": {
+        if (summary.backupRunning) {
+          return <span className="nav-pill info">Active</span>;
+        }
+        if (summary.backupLevel === "bad" || summary.backupLevel === "warn") {
+          return <Dot level={summary.backupLevel} />;
+        }
+        return null;
+      }
+      case "system": {
+        if (summary.osStaged) {
+          return <span className="nav-pill info">Staged</span>;
+        }
+        if (summary.osUpdatePending) {
+          return <span className="nav-pill info">Update</span>;
+        }
+        if (summary.osPinned) {
+          return <span className="nav-pill warn">Pinned</span>;
+        }
+        return null;
+      }
+      case "network": {
+        if (summary.tailnetReady && summary.tailnetLevel !== "ok" && summary.tailnetLevel !== "none") {
+          return <Dot level={summary.tailnetLevel} />;
+        }
+        return null;
+      }
+      default:
+        return null;
+    }
+  };
+
+  const navGroups = useMemo(() => {
+    const out: { group: string; items: NavItemDef[] }[] = [];
+    for (const item of navItems) {
+      const last = out[out.length - 1];
+      if (last && last.group === item.group) {
+        last.items.push(item);
+      } else {
+        out.push({ group: item.group, items: [item] });
+      }
+    }
+    return out;
+  }, [navItems]);
+
+  const latestRunningTask = runningTasks.length > 0 ? runningTasks[runningTasks.length - 1] : null;
+  const runningTaskElapsed = useMemo(() => {
+    if (!latestRunningTask) return "";
+    const startedMs = new Date(latestRunningTask.started).getTime();
+    if (Number.isFinite(startedMs)) {
+      return elapsedMs(Math.max(latestRunningTask.tookMs, nowTick - startedMs));
+    }
+    return elapsedMs(latestRunningTask.tookMs);
+  }, [latestRunningTask, nowTick]);
+
   return (
-    <div className="shell" style={{ paddingBottom: termOpen ? 360 : 0 }}>
-      <header className="topbar">
-        <div className="topbar-inner">
-          <div className="header-row">
-            <div className="brand-group">
-              <button
-                type="button"
-                className="brand-btn"
-                onClick={() => setTab("overview")}
-                title="Overview"
-              >
-                <CitrineMark size={26} />
-                <span className="wordmark">Citrine</span>
-              </button>
-              {meta?.site && <span className="site-label">{meta.site}</span>}
-              {meta?.userMismatch && (
-                <span className="badge warn">as {meta.userMismatch}</span>
-              )}
-              {meta?.version && (
-                <span className="dim mono nowrap hide-mobile" style={{ fontSize: 12 }}>
-                  {meta.version}
+    <div className={`app-layout${sidebarCollapsed ? " sidebar-collapsed" : ""}`}>
+      {mobileNavOpen && (
+        <div className="sidebar-scrim" onClick={() => setMobileNavOpen(false)} aria-hidden="true" />
+      )}
+
+      <aside className={`sidebar${mobileNavOpen ? " mobile-open" : ""}`} aria-label="Primary navigation">
+        <div className="sidebar-top">
+          <button
+            type="button"
+            className="sidebar-brand"
+            onClick={() => navigate("overview")}
+            title={meta?.site || meta?.hostname || "Citrine Overview"}
+          >
+            <div className="sidebar-gem">
+              <CitrineMark size={26} />
+            </div>
+            <div className="sidebar-brand-text">
+              <div className="sidebar-site">{meta?.site || meta?.hostname || "Citrine"}</div>
+              <div className="sidebar-sub">
+                <Dot level={connected ? "ok" : "warn"} pulse={connected} />
+                <span>{connected ? (meta?.version ? `OS ${meta.version}` : "Connected") : "Reconnecting"}</span>
+              </div>
+            </div>
+          </button>
+
+          <button
+            type="button"
+            className="btn btn-icon btn-ghost sidebar-collapse-btn hide-mobile-flex"
+            onClick={toggleSidebar}
+            title={sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"}
+            aria-label={sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"}
+          >
+            <IconSidebar size={15} />
+          </button>
+        </div>
+
+        <div className="sidebar-search-wrap">
+          <button
+            type="button"
+            className="sidebar-search-btn"
+            onClick={() => {
+              setMobileNavOpen(false);
+              setPaletteOpen(true);
+            }}
+            title="Jump to page or run command (⌘K)"
+          >
+            <IconSearch size={14} />
+            <span className="sidebar-search-label">Jump or run…</span>
+            <kbd className="kbd sidebar-kbd">⌘K</kbd>
+          </button>
+        </div>
+
+        <nav className="sidebar-nav">
+          {navGroups.map((g) => (
+            <div key={g.group} className="nav-section">
+              <div className="nav-section-label">{g.group}</div>
+              {g.items.map((item) => {
+                const active = tab === item.id;
+                const badge = renderNavBadge(item.id);
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    className={`nav-item${active ? " active" : ""}`}
+                    onClick={() => navigate(item.id)}
+                    title={sidebarCollapsed ? item.label : undefined}
+                  >
+                    <span className="nav-item-icon">{item.icon}</span>
+                    <span className="nav-item-label">{item.label}</span>
+                    {badge && <span className="nav-item-badge">{badge}</span>}
+                  </button>
+                );
+              })}
+            </div>
+          ))}
+        </nav>
+
+        <div className="sidebar-footer">
+          <div className="sidebar-tools">
+            <button
+              type="button"
+              className={`sidebar-tool-btn${termOpen ? " active" : ""}`}
+              onClick={() => {
+                if (terminals.length === 0) openTerminal("host");
+                else {
+                  setTermOpen((o) => !o);
+                  setMobileNavOpen(false);
+                }
+              }}
+              title="Host terminal (`)"
+            >
+              <IconTerminal size={15} />
+              <span className="sidebar-tool-label">Terminal</span>
+              {terminals.length > 0 && <span className="nav-pill accent">{terminals.length}</span>}
+            </button>
+
+            <button
+              type="button"
+              className="sidebar-tool-btn"
+              onClick={triggerAgy}
+              title="Launch Antigravity CLI"
+            >
+              <IconSparkles size={15} />
+              <span className="sidebar-tool-label">Antigravity</span>
+            </button>
+
+            <button
+              type="button"
+              className={`sidebar-tool-btn${runningTasks.length > 0 ? " active" : ""}`}
+              onClick={() => {
+                setMobileNavOpen(false);
+                setTasksOpen(true);
+              }}
+              title="Operations & tasks (T)"
+            >
+              {runningTasks.length > 0 ? <Spinner size={14} /> : <IconList size={15} />}
+              <span className="sidebar-tool-label">Activity</span>
+              {tasks.length > 0 && (
+                <span className={`nav-pill ${runningTasks.length > 0 ? "info" : "neutral"}`}>
+                  {runningTasks.length > 0 ? `${runningTasks.length} live` : tasks.length}
                 </span>
               )}
-              {meta && meta.uptimeSec > 0 && (
-                <span className="dim mono nowrap hide-mobile" style={{ fontSize: 12 }}>
-                  up {spanSec(meta.uptimeSec)}
-                </span>
-              )}
-              <span className="muted mono nowrap" style={{ fontSize: 12 }}>
-                {clockStr}
-              </span>
+            </button>
+          </div>
+
+          <div className="sidebar-account">
+            <div className="account-identity" title={tailscaleUser?.login || meta?.hostname || "Authenticated"}>
+              <div className="account-avatar">
+                {initials(tailscaleUser?.name, tailscaleUser?.login || meta?.hostname)}
+              </div>
+              <div className="account-meta">
+                <div className="account-name">
+                  {tailscaleUser?.name || tailscaleUser?.login || meta?.hostname || "Admin"}
+                </div>
+                <div className="account-sub num">
+                  {effectiveMode === "asks" && sudoRemaining
+                    ? `Unlocked · ${sudoRemaining}`
+                    : meta?.uptimeSec
+                      ? `Up ${spanSec(meta.uptimeSec)}`
+                      : clockStr}
+                </div>
+              </div>
             </div>
 
-            <div className="header-actions">
-              {tailscaleUser?.login && (
-                <span className="meta-chip hide-mobile" title={tailscaleUser.name || tailscaleUser.login}>
-                  <Dot level="ok" />
-                  <span>{tailscaleUser.login}</span>
-                </span>
-              )}
-
-              {runningTasks.length > 0 ? (
-                <button
-                  type="button"
-                  className="btn btn-sm btn-accent-soft"
-                  onClick={() => setTasksOpen(true)}
-                >
-                  <Spinner />
-                  <span>{runningTasks[runningTasks.length - 1].title}</span>
-                  <span className="mono dim">
-                    {elapsedMs(runningTasks[runningTasks.length - 1].tookMs)}
-                  </span>
-                  {runningTasks.length > 1 && <span>+{runningTasks.length - 1}</span>}
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  onClick={() => setTasksOpen(true)}
-                  title="Tasks (t)"
-                >
-                  <IconList />
-                  <span>Tasks</span>
-                  {tasks.length > 0 && <span className="dim mono">{tasks.length}</span>}
-                </button>
-              )}
-
+            <div className="account-controls">
               <button
                 type="button"
-                className={`btn btn-sm${termOpen ? " btn-accent-soft" : ""}`}
-                onClick={() => {
-                  if (terminals.length === 0) openTerminal("host");
-                  else setTermOpen((o) => !o);
-                }}
-                title="Host shell (`)"
-              >
-                <IconTerminal />
-                <span>Shell</span>
-                {terminals.length > 0 && <span className="dim mono">{terminals.length}</span>}
-              </button>
-
-              <button
-                type="button"
-                className="btn btn-sm"
-                onClick={triggerAgy}
-                title="Antigravity CLI"
-              >
-                <IconSparkles />
-                <span>Antigravity</span>
-              </button>
-
-              {effectiveMode === "asks" && (
-                <button
-                  type="button"
-                  className="btn btn-sm btn-ok-soft"
-                  disabled={locking}
-                  onClick={handleSignOut}
-                  title="Lock session and sign out"
-                >
-                  <IconUnlock />
-                  <span>
-                    {locking ? "Signing out…" : `Sign out${sudoRemaining ? ` · ${sudoRemaining}` : ""}`}
-                  </span>
-                </button>
-              )}
-
-              <button
-                type="button"
-                className="btn btn-icon"
-                onClick={handleRefresh}
-                title="Refresh (r)"
-                aria-label="Refresh"
-              >
-                <IconRefresh />
-              </button>
-
-              <button
-                type="button"
-                className="btn btn-icon"
+                className="btn btn-icon btn-ghost"
                 onClick={onToggleTheme}
                 title={theme === "dark" ? "Switch to light theme" : "Switch to dark theme"}
                 aria-label="Toggle theme"
               >
-                {theme === "dark" ? <IconSun /> : <IconMoon />}
+                {theme === "dark" ? <IconSun size={15} /> : <IconMoon size={15} />}
               </button>
-
               <button
                 type="button"
-                className="btn btn-icon"
+                className="btn btn-icon btn-ghost"
                 onClick={() => setHelpOpen(true)}
                 title="Keyboard shortcuts (?)"
                 aria-label="Keyboard shortcuts"
               >
-                <IconHelp />
+                <IconHelp size={15} />
               </button>
+              {effectiveMode === "asks" && (
+                <button
+                  type="button"
+                  className="btn btn-icon btn-ghost"
+                  disabled={locking}
+                  onClick={handleSignOut}
+                  title="Lock session & sign out"
+                  aria-label="Sign out"
+                >
+                  <IconUnlock size={15} />
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      </aside>
+
+      <div className="workspace-col" style={{ paddingBottom: termOffset > 0 ? termOffset + 12 : 0 }}>
+        <header className="workspace-header">
+          <div className="workspace-header-left">
+            <button
+              type="button"
+              className="btn btn-icon btn-ghost mobile-menu-btn"
+              onClick={() => setMobileNavOpen(true)}
+              aria-label="Open navigation"
+            >
+              <IconMenu size={18} />
+            </button>
+
+            <div className="page-heading">
+              <div className="page-eyebrow">
+                <span>{activeNav.group}</span>
+                {meta?.hostname && (
+                  <>
+                    <span className="eyebrow-sep">/</span>
+                    <span className="mono">{meta.hostname}</span>
+                  </>
+                )}
+                {meta?.userMismatch && (
+                  <Badge level="warn">Running as {meta.userMismatch}</Badge>
+                )}
+              </div>
+              <h1 className="page-title">{activeNav.title}</h1>
             </div>
           </div>
 
-          <nav className="tabbar" aria-label="Dashboard sections">
-            {tabs.map((t, i) => (
+          <div className="workspace-header-right">
+            {latestRunningTask && (
               <button
-                key={t.id}
                 type="button"
-                className={`tab-btn${tab === t.id ? " active" : ""}`}
-                onClick={() => setTab(t.id)}
+                className="live-task-pill"
+                onClick={() => setTasksOpen(true)}
+                title="View live operation output"
               >
-                <span className="tab-num">{(i + 1) % 10}</span>
-                <span>{t.label}</span>
+                <Spinner size={13} />
+                <span className="live-task-title">{latestRunningTask.title}</span>
+                <span className="live-task-time num">{runningTaskElapsed}</span>
+                {runningTasks.length > 1 && <Badge level="info">+{runningTasks.length - 1}</Badge>}
               </button>
-            ))}
-          </nav>
-        </div>
-      </header>
+            )}
 
-      {!connected && (
-        <div className="banner" role="status">
-          <Spinner />
-          <span>Connection to {meta?.hostname || "server"} lost — reconnecting automatically…</span>
-        </div>
+            {!termOpen && terminals.length > 0 && (
+              <button
+                type="button"
+                className="btn btn-sm btn-accent-soft"
+                onClick={() => setTermOpen(true)}
+                title="Restore open terminal sessions (`)"
+              >
+                <IconTerminal size={14} />
+                <span>
+                  {terminals.length} {terminals.length === 1 ? "Shell" : "Shells"}
+                </span>
+              </button>
+            )}
+
+            <div className="header-host-facts hide-mobile">
+              {meta && meta.uptimeSec > 0 && (
+                <span className="host-fact num" title={`Kernel ${meta.kernel || "—"}`}>
+                  Up {spanSec(meta.uptimeSec)}
+                </span>
+              )}
+              <span className="host-fact num" title={meta?.timezone || "Server local time"}>
+                {clockStr}
+              </span>
+            </div>
+
+            <button
+              type="button"
+              className="btn btn-sm hide-mobile-flex"
+              onClick={() => setSecretsOpen(true)}
+              title="Open Secrets Vault"
+            >
+              <IconKey size={14} />
+              <span>Secrets</span>
+            </button>
+
+            <button
+              type="button"
+              className="btn btn-icon"
+              onClick={handleRefresh}
+              title="Refresh data (R)"
+              aria-label="Refresh"
+            >
+              <IconRefresh size={15} className={refreshing ? "spin-once" : ""} />
+            </button>
+          </div>
+        </header>
+
+        {!connected && (
+          <div className="banner" role="status">
+            <Spinner size={14} />
+            <span>
+              Connection to <strong>{meta?.hostname || "server"}</strong> interrupted — reconnecting automatically…
+            </span>
+          </div>
+        )}
+
+        <main className="workspace-main">
+          {tab === "overview" && (
+            <OverviewTab
+              data={state?.overview}
+              meta={meta}
+              shieldEnabled={shieldEnabled}
+              onNavigate={navigate}
+              onOpenLogs={handleOpenLogs}
+            />
+          )}
+          {tab === "containers" && (
+            <ContainersTab
+              data={state?.containers}
+              focusContainer={focusContainer}
+              onClearFocus={() => setFocusContainer(null)}
+              onRunAction={runAction}
+              onNotify={notify}
+              onOpenLogs={handleOpenLogs}
+              onOpenContainerTerminal={(name) => openTerminal("container", name)}
+              onOpenInstallApp={() => setInstallAppOpen(true)}
+            />
+          )}
+          {tab === "services" && (
+            <ServicesTab
+              data={state?.services}
+              onRunAction={runAction}
+              onOpenLogs={handleOpenLogs}
+            />
+          )}
+          {tab === "storage" && <StorageTab data={state?.storage} onRunAction={runAction} />}
+          {tab === "backups" && (
+            <BackupsTab
+              data={state?.backups}
+              onRunAction={runAction}
+              onOpenLogs={handleOpenLogs}
+            />
+          )}
+          {tab === "system" && (
+            <SystemTab
+              data={state?.system}
+              onOpenSecrets={() => setSecretsOpen(true)}
+              onRunAction={runAction}
+            />
+          )}
+          {tab === "network" && <NetworkTab data={state?.network} />}
+          {tab === "allowed" && (
+            <AllowedTab
+              data={state?.allowed}
+              windowId={windowId}
+              bots={bots}
+              onWindowChange={setWindowId}
+              onBotsChange={setBots}
+            />
+          )}
+          {tab === "blocked" && (
+            <BlockedTab
+              data={state?.blocked}
+              windowId={windowId}
+              onWindowChange={setWindowId}
+            />
+          )}
+          {tab === "logs" && (
+            <LogsTab
+              initialSource={pendingLogSource}
+              onClearInitial={() => setPendingLogSource(null)}
+              onAuthCheck={onRefreshAuth}
+            />
+          )}
+        </main>
+      </div>
+
+      <CommandPalette
+        open={paletteOpen}
+        shieldEnabled={shieldEnabled}
+        theme={theme}
+        canSignOut={effectiveMode === "asks"}
+        containers={paletteContainers}
+        onClose={() => setPaletteOpen(false)}
+        onNavigate={navigate}
+        onInspectContainer={(name) => {
+          setFocusContainer(name);
+          navigate("containers");
+        }}
+        onOpenContainerLogs={(name, unit) =>
+          handleOpenLogs({ label: name, unit, user: true })
+        }
+        onOpenContainerShell={(name) => openTerminal("container", name)}
+        onOpenHostShell={() => {
+          if (terminals.length === 0) openTerminal("host");
+          else setTermOpen(true);
+        }}
+        onOpenAgy={triggerAgy}
+        onOpenTasks={() => setTasksOpen(true)}
+        onOpenSecrets={() => setSecretsOpen(true)}
+        onOpenInstallApp={() => setInstallAppOpen(true)}
+        onRefresh={handleRefresh}
+        onToggleTheme={onToggleTheme}
+        onOpenHelp={() => setHelpOpen(true)}
+        onSignOut={handleSignOut}
+      />
+
+      {tasksOpen && (
+        <TasksDrawer tasks={tasks} nowTick={nowTick} onClose={() => setTasksOpen(false)} />
       )}
 
-      <main className="main">
-        {tab === "overview" && (
-          <OverviewTab
-            data={state?.overview}
-            shieldEnabled={shieldEnabled}
-            onNavigate={setTab}
-            onOpenLogs={handleOpenLogs}
-          />
-        )}
-        {tab === "containers" && (
-          <ContainersTab
-            data={state?.containers}
-            onRunAction={runAction}
-            onNotify={notify}
-            onOpenLogs={handleOpenLogs}
-            onOpenContainerTerminal={(name) => openTerminal("container", name)}
-          />
-        )}
-        {tab === "services" && (
-          <ServicesTab
-            data={state?.services}
-            onRunAction={runAction}
-            onOpenLogs={handleOpenLogs}
-          />
-        )}
-        {tab === "storage" && <StorageTab data={state?.storage} onRunAction={runAction} />}
-        {tab === "backups" && (
-          <BackupsTab
-            data={state?.backups}
-            onRunAction={runAction}
-            onOpenLogs={handleOpenLogs}
-          />
-        )}
-        {tab === "system" && (
-          <SystemTab
-            data={state?.system}
-            authenticated={canMutateSecrets}
-            onRequireAuth={() => onLoggedOut("Session expired. Sign in again.")}
-            onRunAction={runAction}
-          />
-        )}
-        {tab === "network" && <NetworkTab data={state?.network} />}
-        {tab === "allowed" && (
-          <AllowedTab
-            data={state?.allowed}
-            windowId={windowId}
-            bots={bots}
-            onWindowChange={setWindowId}
-            onBotsChange={setBots}
-          />
-        )}
-        {tab === "blocked" && (
-          <BlockedTab
-            data={state?.blocked}
-            windowId={windowId}
-            onWindowChange={setWindowId}
-          />
-        )}
-        {tab === "logs" && (
-          <LogsTab
-            initialSource={pendingLogSource}
-            onClearInitial={() => setPendingLogSource(null)}
-            onAuthCheck={onRefreshAuth}
-          />
-        )}
-      </main>
-
-      {tasksOpen && <TasksDrawer tasks={tasks} onClose={() => setTasksOpen(false)} />}
-
-      {termOpen && terminals.length > 0 && (
+      {terminals.length > 0 && (
         <Suspense fallback={null}>
           <TerminalDrawer
             sessions={terminals}
@@ -932,8 +1375,22 @@ function DashboardApp({
             onNewAgy={triggerAgy}
             onHide={() => setTermOpen(false)}
             onAuthCheck={onRefreshAuth}
+            onHeightChange={setTermOffset}
           />
         </Suspense>
+      )}
+
+      {secretsOpen && (
+        <SecretsModal
+          authenticated={canMutateSecrets}
+          onRequireAuth={() => onLoggedOut("Session expired. Sign in again.")}
+          onRunAction={runAction}
+          onClose={() => setSecretsOpen(false)}
+        />
+      )}
+
+      {installAppOpen && (
+        <InstallAppModal onRunAction={runAction} onClose={() => setInstallAppOpen(false)} />
       )}
 
       {agyConfirmOpen && (
@@ -956,11 +1413,11 @@ function DashboardApp({
       {toasts.length > 0 && (
         <div className="toasts" aria-live="polite">
           {toasts.map((t) => (
-            <div key={t.id} className="toast">
+            <div key={t.id} className={`toast toast-${t.level}`}>
               {t.level === "ok" ? (
-                <span className="lv-ok">✓</span>
+                <IconCheckCircle size={16} className="lv-ok" />
               ) : t.level === "bad" ? (
-                <span className="lv-bad">✗</span>
+                <IconAlertTriangle size={16} className="lv-bad" />
               ) : (
                 <Dot level={t.level} />
               )}

@@ -1,14 +1,16 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { TaskDTO } from "../types";
-import { elapsedMs, logStamp } from "../format";
-import { IconClose } from "./Icons";
-import { Badge, Spinner } from "./Widgets";
+import { elapsedMs, logStamp, stamp } from "../format";
+import { IconAlertTriangle, IconCheckCircle, IconClose } from "./Icons";
+import { Badge, CopyButton, EmptyState, Spinner } from "./Widgets";
 
 export function TasksDrawer({
   tasks,
+  nowTick,
   onClose,
 }: {
   tasks: TaskDTO[];
+  nowTick: number;
   onClose: () => void;
 }) {
   const [selectedId, setSelectedId] = useState<number | null>(
@@ -37,17 +39,33 @@ export function TasksDrawer({
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
 
-  const ordered = [...tasks].reverse();
+  const ordered = useMemo(() => [...tasks].reverse(), [tasks]);
+
+  const taskDuration = (t: TaskDTO) => {
+    if (t.running) {
+      const startedMs = new Date(t.started).getTime();
+      if (Number.isFinite(startedMs)) {
+        return elapsedMs(Math.max(t.tookMs, nowTick - startedMs));
+      }
+    }
+    return elapsedMs(t.tookMs);
+  };
+
+  const selectedTranscript = useMemo(() => {
+    if (!selected) return "";
+    return selected.lines.map((l) => `${logStamp(l.at)} ${l.text}`).join("\n");
+  }, [selected]);
 
   return (
     <div className="drawer-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <aside className="drawer" role="dialog" aria-label="Tasks">
+      <aside className="drawer" role="dialog" aria-label="Activity and background tasks">
         <div className="modal-head">
-          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-            <h3 className="modal-title">Tasks</h3>
-            <span className="dim" style={{ fontSize: 12 }}>
-              {tasks.length} this session
-            </span>
+          <div className="modal-title-group">
+            <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+              <h3 className="modal-title">Operations & Activity</h3>
+              <Badge>{tasks.length} this session</Badge>
+            </div>
+            <p className="modal-sub">Detached systemd tasks triggered from this console</p>
           </div>
           <button type="button" className="btn btn-icon btn-ghost" onClick={onClose} aria-label="Close">
             <IconClose />
@@ -55,8 +73,11 @@ export function TasksDrawer({
         </div>
 
         {tasks.length === 0 ? (
-          <div className="empty" style={{ padding: 24 }}>
-            Nothing has run yet this session.
+          <div style={{ padding: 32 }}>
+            <EmptyState
+              title="No tasks have run yet"
+              description="Container deployments, scrubs, backups, and OS operations stream their live systemd output here."
+            />
           </div>
         ) : (
           <div className="drawer-body">
@@ -68,20 +89,20 @@ export function TasksDrawer({
                   className={`task-item${selected?.id === t.id ? " active" : ""}`}
                   onClick={() => setSelectedId(t.id)}
                 >
-                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-                    <span className="cell-main" style={{ fontSize: 12.5 }}>
-                      {t.title}
-                    </span>
+                  <div className="task-item-head">
+                    <span className="cell-main">{t.title}</span>
                     {t.running ? (
-                      <Spinner />
+                      <Spinner size={13} />
                     ) : t.error ? (
-                      <span className="lv-bad">✗</span>
+                      <IconAlertTriangle size={14} className="lv-bad" />
                     ) : (
-                      <span className="lv-ok">✓</span>
+                      <IconCheckCircle size={14} className="lv-ok" />
                     )}
                   </div>
-                  <div className="dim mono" style={{ fontSize: 11 }}>
-                    {elapsedMs(t.tookMs)}
+                  <div className="task-item-meta">
+                    <span className="num">{taskDuration(t)}</span>
+                    <span>·</span>
+                    <span>{stamp(t.started)}</span>
                   </div>
                 </button>
               ))}
@@ -89,30 +110,39 @@ export function TasksDrawer({
 
             {selected && (
               <div className="task-log-pane">
-                <div className="card-head" style={{ padding: "10px 14px" }}>
-                  <div className="card-title-group">
+                <div className="task-log-head">
+                  <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
                     <span className="card-title">{selected.title}</span>
                     {selected.running ? (
                       <Badge level="info">
-                        <Spinner /> running
+                        <Spinner size={11} /> Running · {taskDuration(selected)}
                       </Badge>
                     ) : selected.error ? (
-                      <Badge level="bad">✗ {selected.error}</Badge>
+                      <Badge level="bad">Failed · {selected.error}</Badge>
                     ) : (
-                      <Badge level="ok">✓ finished</Badge>
+                      <Badge level="ok">Completed in {taskDuration(selected)}</Badge>
                     )}
                   </div>
-                  <span className="dim mono" style={{ fontSize: 12 }}>
-                    {elapsedMs(selected.tookMs)}
-                  </span>
+                  {selected.lines.length > 0 && (
+                    <CopyButton value={selectedTranscript} label="Copy output" />
+                  )}
                 </div>
+
                 <div className="logs-stream" style={{ borderRadius: 0 }}>
                   {selected.lines.length === 0 ? (
-                    <div className="dim">Waiting for output…</div>
+                    <div className="dim" style={{ padding: 8 }}>
+                      Waiting for unit output…
+                    </div>
                   ) : (
                     selected.lines.map((l, i) => {
                       const cls =
-                        l.prio <= 3 ? "bad" : l.prio === 4 ? "warn" : l.prio >= 7 || l.source === "systemd" ? "dim" : "";
+                        l.prio <= 3
+                          ? "bad"
+                          : l.prio === 4
+                            ? "warn"
+                            : l.prio >= 7 || l.source === "systemd"
+                              ? "dim"
+                              : "";
                       return (
                         <div key={i} className={`log-row ${cls}`}>
                           <span className="log-ts">{logStamp(l.at)}</span>

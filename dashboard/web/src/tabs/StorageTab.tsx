@@ -1,9 +1,28 @@
 import { useState } from "react";
 import { apiPost } from "../api";
 import { DiskDTO, StorageDTO } from "../types";
-import { ago, clock, commas, pct, plural, size, sizeOr, spanSec } from "../format";
+import { ago, clock, commas, pct, plural, share, size, sizeOr, spanSec, until } from "../format";
+import {
+  IconAlertTriangle,
+  IconCheckCircle,
+  IconDatabase,
+  IconHardDrive,
+  IconRefresh,
+  IconShield,
+  IconUsb,
+} from "../components/Icons";
 import { ConfirmModal, TypedConfirmModal } from "../components/Modal";
-import { Badge, Card, Dot, ErrorNotice, GaugeRow, LoadingState, Spinner } from "../components/Widgets";
+import {
+  Badge,
+  Card,
+  CopyCode,
+  EmptyState,
+  ErrorNotice,
+  LoadingState,
+  ProgressBar,
+  RingGauge,
+  Spinner,
+} from "../components/Widgets";
 
 export function StorageTab({
   data,
@@ -16,230 +35,325 @@ export function StorageTab({
   const [adoptDisk, setAdoptDisk] = useState<DiskDTO | null>(null);
 
   if (!data) {
-    return <LoadingState label="Reading storage…" />;
+    return <LoadingState label="Inspecting storage pool and block devices…" />;
   }
 
   const renderSmart = (d: DiskDTO) => {
     const sm = d.smart;
     if (sm.loading) {
       return (
-        <span className="cell-state dim">
-          <Spinner /> asking
+        <span className="inline-status dim">
+          <Spinner size={12} /> Querying SMART…
         </span>
       );
     }
     if (sm.error && !sm.known) {
       return (
-        <span className="cell-state dim" title={sm.error}>
-          <Dot level="none" /> {sm.error}
+        <span className="dim" title={sm.error}>
+          {sm.error}
         </span>
       );
     }
     if (!sm.known) {
-      return (
-        <span className="cell-state dim">
-          <Dot level="none" /> no SMART
-        </span>
-      );
+      return <span className="dim">SMART unavailable</span>;
     }
     const lv = sm.ok ? "ok" : "bad";
-    const parts: string[] = [];
-    if (sm.temp > 0) parts.push(`${sm.temp}°C`);
-    if (sm.wear > 0) parts.push(`${sm.wear}% worn`);
-    else if (sm.hours > 0) parts.push(spanSec(sm.hours * 3600));
     return (
-      <span className="cell-state">
-        <Dot level={lv} />
-        <span className={`lv-${lv}`}>{sm.ok ? "ok" : "failing"}</span>
-        {parts.length > 0 && <span className="mono cell-muted"> · {parts.join(" · ")}</span>}
-        {sm.realloc > 0 && <span className="lv-warn mono"> · {sm.realloc} realloc</span>}
-      </span>
+      <div className="smart-badges">
+        <Badge level={lv} dot>
+          {sm.ok ? "Healthy" : "Failing"}
+        </Badge>
+        {sm.temp > 0 && (
+          <Badge level={sm.temp >= 60 ? "bad" : sm.temp >= 50 ? "warn" : "none"}>
+            {sm.temp}°C
+          </Badge>
+        )}
+        {sm.wear > 0 ? (
+          <span className="num cell-muted">{sm.wear}% wear</span>
+        ) : sm.hours > 0 ? (
+          <span className="num cell-muted">{spanSec(sm.hours * 3600)} on</span>
+        ) : null}
+        {sm.realloc > 0 && <Badge level="warn">{sm.realloc} realloc</Badge>}
+      </div>
     );
   };
 
   const adoptBody = (d: DiskDTO) => {
-    const desc = [size(d.size), d.model].filter(Boolean).join(" ");
-    let body = `Everything on ${d.name} (${desc}) is erased and it joins ${data.poolLabel}. The pool converts to RAID1 in the background.`;
+    const desc = [size(d.size), d.model].filter(Boolean).join(" · ");
+    let body = `All existing data on ${d.name} (${desc}) will be permanently erased. The disk will join ${data.poolLabel} and rebalance into RAID1 in the background.`;
     if (d.role !== "blank") {
       if (d.info && d.info.length > 0) {
-        body = `It isn't blank — ${d.info.join(", ")}. ${body}`;
+        body = `Disk is not blank (${d.info.join(", ")}). ${body}`;
       } else {
-        body = `It isn't blank — it has partitions. ${body}`;
+        body = `Disk contains existing partitions. ${body}`;
       }
     }
     return body;
   };
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-      <Card
-        title="Pool"
-        sub={data.poolLabel}
-        actions={
-          <>
-            <button type="button" className="btn btn-sm" onClick={() => setConfirmKind("scrub")}>
-              Scrub now
-            </button>
-            <button type="button" className="btn btn-sm" onClick={() => setConfirmKind("heal")}>
-              Heal pool
-            </button>
-          </>
-        }
-      >
-        {data.poolLoading ? (
-          <LoadingState label="Reading the pool…" />
-        ) : data.poolError ? (
+    <div className="page-stack">
+      {data.poolLoading ? (
+        <Card title="Btrfs Data Pool">
+          <LoadingState label="Inspecting Btrfs pool…" />
+        </Card>
+      ) : data.poolError ? (
+        <Card title="Btrfs Data Pool">
           <ErrorNotice message={data.poolError} />
-        ) : !data.mounted ? (
+        </Card>
+      ) : !data.mounted ? (
+        <Card title="Btrfs Data Pool" sub={data.poolLabel}>
           <div className="notice-box bad">
-            <strong>Nothing is mounted at {data.point}.</strong> Containers that keep data on the pool refuse to start until it is.
+            <IconAlertTriangle size={18} className="notice-icon" />
+            <div>
+              <strong>No pool is mounted at {data.point}.</strong> Workloads that store state on the pool remain paused until the pool is online.
+            </div>
           </div>
-        ) : (
-          <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-            <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
-              <span className={`cell-state lv-${data.healthLevel}`} style={{ fontWeight: 600 }}>
-                <Dot level={data.healthLevel} />
+        </Card>
+      ) : (
+        <div className="grid-2">
+          <Card
+            title="Btrfs Data Pool"
+            sub={data.poolLabel || "Primary redundant volume"}
+            icon={<IconDatabase size={18} />}
+            actions={
+              <Badge level={data.healthLevel} dot>
                 {data.healthText}
-              </span>
-              <span className="dim mono" style={{ fontSize: 12.5 }}>
-                {data.point} · {plural(data.devices?.length ?? 0, "device", "devices")}
-                {data.alloc?.length
-                  ? " · " + data.alloc.map((a) => `${a.profile} ${a.kind}`).join(", ")
-                  : ""}
-              </span>
+              </Badge>
+            }
+          >
+            <div className="pool-hero">
+              <RingGauge
+                frac={data.frac}
+                size={104}
+                strokeWidth={9}
+                sublabel="used"
+              />
+              <div className="pool-stats">
+                <div className="pool-stat-grid">
+                  <div>
+                    <span className="mini-stat-label">Used Space</span>
+                    <div className="pool-stat-val num">{size(data.used)}</div>
+                  </div>
+                  <div>
+                    <span className="mini-stat-label">Available</span>
+                    <div className="pool-stat-val num">{size(data.free)}</div>
+                  </div>
+                  <div>
+                    <span className="mini-stat-label">Total Capacity</span>
+                    <div className="pool-stat-val num">{size(data.size)}</div>
+                  </div>
+                </div>
+                <div className="pool-meta-row">
+                  <CopyCode value={data.point} />
+                  {(data.alloc ?? []).map((a) => (
+                    <Badge key={`${a.kind}-${a.profile}`} level={a.profile.toLowerCase() === "raid1" ? "ok" : "warn"}>
+                      {a.profile.toUpperCase()} {a.kind}
+                    </Badge>
+                  ))}
+                </div>
+              </div>
             </div>
 
-            <GaugeRow
-              label="Usage"
-              frac={data.frac}
-              detail={
-                <span className="mono">
-                  {size(data.used)} / {size(data.size)} · {size(data.free)} free
-                </span>
-              }
-            />
-
             {data.devices && data.devices.length > 0 && (
-              <div className="table-wrap" style={{ border: "1px solid var(--border)", borderRadius: 8 }}>
-                <table className="table">
-                  <thead>
-                    <tr>
-                      <th>Device</th>
-                      <th className="right">Size</th>
-                      <th className="right">Used</th>
-                      <th className="right">Errors</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {data.devices.map((dev) => (
-                      <tr key={dev.devid}>
-                        <td className={`mono ${dev.missing ? "lv-bad" : "cell-main"}`}>
-                          {dev.path}
-                          {dev.missing && " — missing"}
-                        </td>
-                        <td className="right mono cell-muted">{sizeOr(dev.size)}</td>
-                        <td className="right mono cell-muted">{sizeOr(dev.used)}</td>
-                        <td className="right mono">
-                          {dev.errors === 0 ? (
-                            <span className="lv-ok">✓</span>
-                          ) : (
-                            <span className="lv-bad">{commas(dev.errors)}</span>
-                          )}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+              <div className="pool-devices">
+                <div className="detail-section-title">
+                  Pool Member Devices ({plural(data.devices.length, "device", "devices")})
+                </div>
+                <div className="device-list">
+                  {data.devices.map((dev) => {
+                    const devFrac = share(dev.used, dev.size);
+                    return (
+                      <div key={dev.devid} className={`device-card${dev.missing ? " missing" : ""}`}>
+                        <div className="device-card-top">
+                          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                            <IconHardDrive size={15} className={dev.missing ? "lv-bad" : "muted"} />
+                            <code className="mono cell-main">{dev.path}</code>
+                            {dev.missing && <Badge level="bad">Missing</Badge>}
+                          </div>
+                          <div>
+                            {dev.errors === 0 ? (
+                              <span className="inline-status lv-ok" style={{ fontSize: 12 }}>
+                                <IconCheckCircle size={13} /> 0 errors
+                              </span>
+                            ) : (
+                              <Badge level="bad">{commas(dev.errors)} I/O errors</Badge>
+                            )}
+                          </div>
+                        </div>
+                        {dev.size > 0 && (
+                          <>
+                            <ProgressBar frac={devFrac} height={5} />
+                            <div className="device-card-meta num">
+                              <span>{sizeOr(dev.used)} allocated</span>
+                              <span>{sizeOr(dev.size)} capacity</span>
+                            </div>
+                          </>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
               </div>
             )}
 
             {!data.detailed && data.detailError && (
-              <div className="dim" style={{ fontSize: 12 }}>
-                Per-device sizes need root: {data.detailError}
-              </div>
+              <div className="field-help">Per-device allocation requires root: {data.detailError}</div>
             )}
+          </Card>
 
-            <div style={{ paddingTop: 10, borderTop: "1px solid var(--border)" }}>
+          <Card
+            title="Integrity & Self-Healing"
+            sub="Bitrot verification and RAID1 mirror recovery"
+            icon={<IconShield size={18} />}
+          >
+            <div className="scrub-panel">
               {data.scrub.active ? (
-                <GaugeRow
-                  label="Scrub"
-                  frac={data.scrub.progress}
-                  tone="info"
-                  detail={
-                    <span className="mono">
-                      {pct(data.scrub.progress)}
-                      {data.scrub.left ? ` · ${data.scrub.left} left` : ""}
-                    </span>
-                  }
-                />
-              ) : (
-                <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap", fontSize: 12.5 }}>
-                  <span className="dim">Scrub</span>
-                  {data.scrub.status ? (
-                    <span className="cell-state">
-                      <Dot level={data.scrub.level} />
-                      <span className="muted">
-                        {data.scrub.status}
-                        {data.scrub.started ? ` ${ago(data.scrub.started)}` : ""}
-                      </span>
-                      {data.scrub.errors && (
-                        <span className={`lv-${data.scrub.level}`}> · {data.scrub.errors}</span>
-                      )}
-                    </span>
-                  ) : data.scrub.lastText ? (
-                    <span className="cell-state">
-                      <Dot level={data.scrub.level} />
-                      <span className="muted">{data.scrub.lastText}</span>
-                    </span>
-                  ) : data.scrub.error ? (
-                    <span className="dim">{data.scrub.error}</span>
-                  ) : null}
-                  {data.scrub.next && (
-                    <span className="dim mono">
-                      · next <span className="accent">{clock(data.scrub.next)}</span>
-                    </span>
-                  )}
+                <div className="scrub-active-box">
+                  <div className="scrub-active-head">
+                    <Badge level="info">
+                      <Spinner size={11} /> Scrub in progress
+                    </Badge>
+                    <span className="num cell-main">{pct(data.scrub.progress)}</span>
+                  </div>
+                  <ProgressBar frac={data.scrub.progress} tone="info" height={9} />
+                  <div className="field-help num">
+                    {data.scrub.left ? `${data.scrub.left} remaining` : "Verifying block checksums across mirrors…"}
+                  </div>
                 </div>
-              )}
-            </div>
-          </div>
-        )}
-      </Card>
+              ) : (
+                <dl className="detail-list">
+                  <div className="detail-row">
+                    <dt>Last Scrub</dt>
+                    <dd>
+                      {data.scrub.status ? (
+                        <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                          <Badge level={data.scrub.level} dot>
+                            {data.scrub.status}
+                          </Badge>
+                          {data.scrub.started && <span className="num muted">{ago(data.scrub.started)}</span>}
+                        </div>
+                      ) : data.scrub.lastText ? (
+                        <Badge level={data.scrub.level} dot>
+                          {data.scrub.lastText}
+                        </Badge>
+                      ) : (
+                        <span className="dim">{data.scrub.error || "Not yet recorded"}</span>
+                      )}
+                    </dd>
+                  </div>
 
-      <Card title="Disks" flush>
+                  {data.scrub.errors && (
+                    <div className="detail-row">
+                      <dt>Checksum Result</dt>
+                      <dd className={`lv-${data.scrub.level}`}>{data.scrub.errors}</dd>
+                    </div>
+                  )}
+
+                  {data.scrub.next && (
+                    <div className="detail-row">
+                      <dt>Next Scheduled</dt>
+                      <dd className="num">
+                        <span className="cell-main">{until(data.scrub.next)}</span>
+                        <span className="dim"> · {clock(data.scrub.next)}</span>
+                      </dd>
+                    </div>
+                  )}
+                </dl>
+              )}
+
+              <div className="maintenance-actions-list">
+                <div className="maintenance-action-item">
+                  <div>
+                    <div className="cell-main">Verify Checksums (Scrub)</div>
+                    <div className="field-help">
+                      Reads every data and metadata block at idle I/O priority and heals mismatches from RAID1 mirrors.
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    disabled={data.scrub.active}
+                    onClick={() => setConfirmKind("scrub")}
+                  >
+                    <IconRefresh size={13} /> Scrub now
+                  </button>
+                </div>
+
+                <div className="maintenance-action-item">
+                  <div>
+                    <div className="cell-main">Heal & Rebalance RAID1</div>
+                    <div className="field-help">
+                      Re-adds missing internal storage if present, drops absent devices, and converts unmirrored chunks back to RAID1.
+                    </div>
+                  </div>
+                  <button type="button" className="btn btn-sm" onClick={() => setConfirmKind("heal")}>
+                    Heal pool
+                  </button>
+                </div>
+              </div>
+            </div>
+          </Card>
+        </div>
+      )}
+
+      <Card
+        title="Physical Block Devices"
+        sub="Connected NVMe, SATA, and USB drives with SMART health"
+        icon={<IconHardDrive size={18} />}
+        flush
+      >
         {data.disksLoading ? (
-          <div style={{ padding: 14 }}>
-            <LoadingState label="Listing disks…" />
+          <div style={{ padding: 20 }}>
+            <LoadingState label="Enumerating physical drives…" />
           </div>
         ) : data.disksError ? (
-          <div style={{ padding: 14 }}>
-            <ErrorNotice prefix="Can't list disks" message={data.disksError} />
+          <div style={{ padding: 20 }}>
+            <ErrorNotice prefix="Unable to list disks" message={data.disksError} />
           </div>
         ) : !data.disks || data.disks.length === 0 ? (
-          <div className="empty" style={{ padding: 16 }}>
-            No disks detected
-          </div>
+          <EmptyState title="No physical disks detected" />
         ) : (
           <div className="table-wrap">
             <table className="table">
               <thead>
                 <tr>
-                  <th>Disk</th>
-                  <th className="right">Size</th>
-                  <th>Model</th>
+                  <th>Device</th>
+                  <th className="right">Capacity</th>
+                  <th>Hardware Model</th>
                   <th>Bus</th>
                   <th>Role</th>
-                  <th>Health</th>
-                  <th className="right">Action</th>
+                  <th>SMART Telemetry</th>
+                  <th className="right">Pool Action</th>
                 </tr>
               </thead>
               <tbody>
                 {data.disks.map((d) => (
                   <tr key={d.name}>
-                    <td className="mono cell-main">{d.name}</td>
-                    <td className="right mono cell-muted">{size(d.size)}</td>
+                    <td>
+                      <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                        {d.bus === "usb" ? (
+                          <IconUsb size={15} className="muted" />
+                        ) : (
+                          <IconHardDrive size={15} className="muted" />
+                        )}
+                        <div>
+                          <div className="mono cell-main">{d.name}</div>
+                          <div className="mono cell-dim" style={{ fontSize: 11 }}>
+                            {d.path}
+                          </div>
+                        </div>
+                      </div>
+                    </td>
+                    <td className="right num cell-main">{size(d.size)}</td>
                     <td className="cell-muted">{d.model || "—"}</td>
-                    <td className="mono cell-dim">{d.bus || "—"}</td>
+                    <td>
+                      {d.bus ? (
+                        <span className="mono uppercase-tag">{d.bus}</span>
+                      ) : (
+                        <span className="dim">—</span>
+                      )}
+                    </td>
                     <td>
                       <Badge level={d.pool ? "accent" : d.backup ? "info" : "none"}>{d.role}</Badge>
                     </td>
@@ -251,7 +365,7 @@ export function StorageTab({
                           className="btn btn-sm btn-danger"
                           onClick={() => setAdoptDisk(d)}
                         >
-                          Adopt
+                          Adopt into pool
                         </button>
                       )}
                     </td>
@@ -265,9 +379,9 @@ export function StorageTab({
 
       {confirmKind === "scrub" && (
         <ConfirmModal
-          title="Scrub the pool now?"
-          body="Reads every block and checks it against its checksum, repairing from the mirror. Idle priority, but it can take hours."
-          confirmLabel="Scrub"
+          title="Start Btrfs pool scrub?"
+          body="Reads every block across the pool and verifies it against its checksum, automatically repairing corrupt blocks from the RAID1 mirror. Runs at idle priority."
+          confirmLabel="Start scrub"
           onClose={() => setConfirmKind(null)}
           onConfirm={() => {
             setConfirmKind(null);
@@ -280,9 +394,9 @@ export function StorageTab({
 
       {confirmKind === "heal" && (
         <ConfirmModal
-          title="Heal the pool?"
-          body="Drops a device that went missing — adding the internal disk back first if it's absent — and converts anything unmirrored back to RAID1. This is what boot does; it only acts if something's wrong."
-          confirmLabel="Heal"
+          title="Run pool heal & RAID1 check?"
+          body="Drops devices that went missing (re-attaching internal storage first if absent) and rebalances any single-copy chunks back to RAID1. Safe no-op when the pool is healthy."
+          confirmLabel="Heal pool"
           onClose={() => setConfirmKind(null)}
           onConfirm={() => {
             setConfirmKind(null);
@@ -295,10 +409,10 @@ export function StorageTab({
 
       {adoptDisk && (
         <TypedConfirmModal
-          title={`Adopt ${adoptDisk.name} into the pool?`}
+          title={`Erase and adopt ${adoptDisk.name} into ${data.poolLabel}?`}
           body={adoptBody(adoptDisk)}
           word={adoptDisk.name}
-          confirmLabel="Adopt disk"
+          confirmLabel="Erase & adopt disk"
           onClose={() => setAdoptDisk(null)}
           onConfirm={(typed) => {
             const name = adoptDisk.name;

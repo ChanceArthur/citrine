@@ -1,10 +1,25 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { apiPost } from "../api";
 import { BackupsDTO, LogSourceDTO } from "../types";
-import { ago, clock, commas, plural, size, stamp } from "../format";
-import { IconScrollText } from "../components/Icons";
+import { ago, clock, commas, plural, size, stamp, until } from "../format";
+import {
+  IconCloudUpload,
+  IconDatabase,
+  IconRotate,
+  IconScrollText,
+  IconUsb,
+} from "../components/Icons";
 import { ConfirmModal, ModalFrame, TypedConfirmModal } from "../components/Modal";
-import { Badge, Card, Dot, ErrorNotice, LoadingState, Spinner } from "../components/Widgets";
+import {
+  Badge,
+  Card,
+  CopyCode,
+  EmptyState,
+  ErrorNotice,
+  LoadingState,
+  SearchInput,
+  Spinner,
+} from "../components/Widgets";
 
 export function BackupsTab({
   data,
@@ -18,9 +33,31 @@ export function BackupsTab({
   const [confirmBackup, setConfirmBackup] = useState(false);
   const [chooseSource, setChooseSource] = useState(false);
   const [restoreSource, setRestoreSource] = useState<"r2" | "drive" | null>(null);
+  const [tagFilter, setTagFilter] = useState<string>("all");
+  const [search, setSearch] = useState("");
+
+  const snapshots = data?.snapshots ?? [];
+
+  const availableTags = useMemo(() => {
+    const s = new Set<string>();
+    for (const sn of snapshots) {
+      for (const t of sn.tags ?? []) s.add(t);
+    }
+    return Array.from(s).sort();
+  }, [snapshots]);
+
+  const filteredSnapshots = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return snapshots.filter((sn) => {
+      if (tagFilter !== "all" && !(sn.tags ?? []).includes(tagFilter)) return false;
+      if (!q) return true;
+      const hay = `${sn.shortId} ${sn.id} ${(sn.tags ?? []).join(" ")} ${stamp(sn.time)}`.toLowerCase();
+      return hay.includes(q);
+    });
+  }, [snapshots, tagFilter, search]);
 
   if (!data) {
-    return <LoadingState label="Reading backups…" />;
+    return <LoadingState label="Reading backup repositories and snapshot history…" />;
   }
 
   const startRestoreFlow = () => {
@@ -32,151 +69,267 @@ export function BackupsTab({
   };
 
   const restoreBody = (src: "r2" | "drive") => {
-    let newest = "the newest database dumps";
+    let newest = "the latest database dumps";
     if (src === "r2" && data.newestDb) {
-      newest = `the dumps from ${stamp(data.newestDb)} (${ago(data.newestDb)})`;
+      newest = `the database dumps from ${stamp(data.newestDb)} (${ago(data.newestDb)})`;
     }
-    return `Stops what reads them, replays ${newest} over the live databases, and starts them again. Everything since those dumps is lost.`;
+    return `Stops dependent workloads, replays ${newest} over the live databases, and restarts them. Any database writes made since those dumps will be permanently overwritten.`;
   };
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-      <div className="toolbar">
-        <div className="toolbar-group">
-          <button
-            type="button"
-            className="btn"
-            onClick={() => onOpenLogs({ label: "citrine-backup", unit: "citrine-backup.service", user: false })}
-          >
-            <IconScrollText /> Backup logs
-          </button>
-        </div>
-        <div className="toolbar-group">
-          <button type="button" className="btn btn-primary" onClick={() => setConfirmBackup(true)}>
-            Back up now
-          </button>
-          <button type="button" className="btn btn-danger" onClick={startRestoreFlow}>
-            Restore databases
-          </button>
-        </div>
-      </div>
-
+    <div className="page-stack">
       <div className="grid-2">
-        <Card title="R2" sub="nightly">
-          <div style={{ display: "flex", alignItems: "center", gap: 8, fontWeight: 500 }}>
-            {data.r2Running ? <Spinner /> : <Dot level={data.r2Level} />}
-            <span className={`lv-${data.r2Level}`}>{data.r2State}</span>
+        <Card
+          title="Cloudflare R2 Repository"
+          sub="Encrypted nightly off-site restic backups"
+          icon={<IconCloudUpload size={18} />}
+          actions={
+            <Badge level={data.r2Level} dot={!data.r2Running}>
+              {data.r2Running && <Spinner size={11} />}
+              {data.r2State}
+            </Badge>
+          }
+          footer={
+            <div className="card-foot-bar">
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() =>
+                  onOpenLogs({ label: "citrine-backup", unit: "citrine-backup.service", user: false })
+                }
+              >
+                <IconScrollText size={13} /> Backup logs
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm btn-primary"
+                disabled={data.r2Running}
+                onClick={() => setConfirmBackup(true)}
+              >
+                <IconCloudUpload size={14} /> Back up to R2 now
+              </button>
+            </div>
+          }
+        >
+          <div className="repo-stats-grid">
+            <div className="mini-stat">
+              <span className="mini-stat-label">Next Nightly Run</span>
+              <span className="mini-stat-value num">
+                {data.r2Next ? until(data.r2Next) : "—"}
+              </span>
+              {data.r2Next && <span className="field-help num">{clock(data.r2Next)}</span>}
+            </div>
+            <div className="mini-stat">
+              <span className="mini-stat-label">Stored Snapshots</span>
+              <span className="mini-stat-value num">
+                {data.snapshotsOk ? commas(snapshots.length) : "—"}
+              </span>
+              <span className="field-help">Retained by tag policy</span>
+            </div>
+            <div className="mini-stat">
+              <span className="mini-stat-label">Latest DB Dump</span>
+              <span className="mini-stat-value num">
+                {data.newestDb ? ago(data.newestDb) : "—"}
+              </span>
+              {data.newestDb && <span className="field-help num">{stamp(data.newestDb)}</span>}
+            </div>
+            <div className="mini-stat">
+              <span className="mini-stat-label">Latest Pool Files</span>
+              <span className="mini-stat-value num">
+                {data.newestFiles ? ago(data.newestFiles) : "—"}
+              </span>
+              {data.newestFiles && <span className="field-help num">{stamp(data.newestFiles)}</span>}
+            </div>
           </div>
-          <div className="kv-grid">
-            {data.r2Next && (
-              <>
-                <span className="kv-k">next</span>
-                <span className="kv-v mono accent">{clock(data.r2Next)}</span>
-              </>
-            )}
-            {data.snapshotsOk && (
-              <>
-                <span className="kv-k">holds</span>
-                <span className="kv-v">{plural(data.snapshots?.length ?? 0, "snapshot", "snapshots")}</span>
-              </>
-            )}
-            {data.newestDb && (
-              <>
-                <span className="kv-k">database</span>
-                <span className="kv-v">{ago(data.newestDb)}</span>
-              </>
-            )}
-            {data.newestFiles && (
-              <>
-                <span className="kv-k">files</span>
-                <span className="kv-v">{ago(data.newestFiles)}</span>
-              </>
-            )}
-          </div>
-          {data.snapshotsError && <div className="dim" style={{ fontSize: 12.5 }}>{data.snapshotsError}</div>}
-          {data.snapshotsLoading && !data.snapshotsError && <LoadingState label="Asking R2…" />}
         </Card>
 
-        <Card title="Drive" sub="when plugged in">
-          {data.driveLoading ? (
-            <LoadingState label="Checking drive…" />
-          ) : data.driveMounted ? (
-            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-              <Spinner />
-              <span className="lv-info">backing up now</span>
-              {data.driveSource && <span className="dim mono">· {data.driveSource}</span>}
+        <Card
+          title="Physical USB Backup Drive"
+          sub="Automatic air-gapped backup on hot-plug"
+          icon={<IconUsb size={18} />}
+          actions={
+            data.driveLoading ? (
+              <Badge>
+                <Spinner size={11} /> Checking
+              </Badge>
+            ) : data.driveMounted ? (
+              <Badge level="info">
+                <Spinner size={11} /> Backing up now
+              </Badge>
+            ) : data.drivePluggedAs ? (
+              <Badge level="info" dot>
+                Connected ({data.drivePluggedAs})
+              </Badge>
+            ) : (
+              <Badge level={data.driveLast ? data.driveLevel : "warn"} dot>
+                {data.driveLast ? "Standby (unplugged)" : "Never run"}
+              </Badge>
+            )
+          }
+          footer={
+            <div className="card-foot-bar">
+              <span className="field-help">Disaster recovery replays SQL dumps into live databases</span>
+              <button type="button" className="btn btn-sm btn-danger" onClick={startRestoreFlow}>
+                <IconRotate size={13} /> Restore databases…
+              </button>
             </div>
-          ) : !data.driveLast ? (
-            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-              <Dot level="warn" />
-              <span className="muted">Never backed up to a drive</span>
+          }
+        >
+          <dl className="detail-list">
+            <div className="detail-row">
+              <dt>Last Drive Backup</dt>
+              <dd className="num">
+                {data.driveMounted ? (
+                  <span className="lv-info">
+                    Active right now{data.driveSource ? ` (${data.driveSource})` : ""}
+                  </span>
+                ) : data.driveLast ? (
+                  <span>
+                    <strong className="cell-main">{ago(data.driveLast)}</strong>
+                    <span className="dim"> · {stamp(data.driveLast)}</span>
+                  </span>
+                ) : (
+                  <span className="lv-warn">Never backed up to a physical drive</span>
+                )}
+              </dd>
             </div>
-          ) : (
-            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-              <Dot level={data.driveLevel} />
-              <span className="muted">
-                Backed up <span className="soft">{ago(data.driveLast)}</span>
-              </span>
+            <div className="detail-row">
+              <dt>Hardware Status</dt>
+              <dd>
+                {data.drivePluggedAs ? (
+                  <span>
+                    Plugged in as <code className="inline-code mono">{data.drivePluggedAs}</code>
+                  </span>
+                ) : (
+                  <span className="muted">No backup drive currently attached</span>
+                )}
+              </dd>
             </div>
-          )}
-
-          <div style={{ fontSize: 12.5 }}>
-            {data.drivePluggedAs && !data.driveMounted ? (
-              <span className="lv-info">Plugged in as <code className="mono">{data.drivePluggedAs}</code></span>
-            ) : !data.drivePluggedAs ? (
-              <span className="dim">Not plugged in</span>
-            ) : null}
-          </div>
-
-          <div className="dim" style={{ fontSize: 12.5 }}>
-            Any disk labelled <code className="mono soft">{data.backupLabel}</code> backs itself up when it's plugged in, then unmounts.
+            <div className="detail-row">
+              <dt>Auto-Trigger Label</dt>
+              <dd>
+                <CopyCode value={data.backupLabel} />
+              </dd>
+            </div>
+          </dl>
+          <div className="field-help" style={{ marginTop: 4 }}>
+            Any USB filesystem labelled <code className="inline-code">{data.backupLabel}</code> automatically mounts, runs an encrypted restic backup, and unmounts safely when finished.
           </div>
         </Card>
       </div>
 
-      <Card title="R2 snapshots" flush>
+      <Card
+        title="R2 Snapshot Explorer"
+        sub={
+          data.snapshotsOk
+            ? `${plural(filteredSnapshots.length, "snapshot", "snapshots")} shown`
+            : "Off-site restic recovery points"
+        }
+        icon={<IconDatabase size={18} />}
+        actions={
+          data.snapshotsOk && snapshots.length > 0 ? (
+            <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+              {availableTags.length > 1 && (
+                <div className="segmented">
+                  <button
+                    type="button"
+                    className={`seg-btn${tagFilter === "all" ? " active" : ""}`}
+                    onClick={() => setTagFilter("all")}
+                  >
+                    All
+                  </button>
+                  {availableTags.map((t) => (
+                    <button
+                      key={t}
+                      type="button"
+                      className={`seg-btn${tagFilter === t ? " active" : ""}`}
+                      onClick={() => setTagFilter(t)}
+                    >
+                      {t}
+                    </button>
+                  ))}
+                </div>
+              )}
+              <SearchInput
+                value={search}
+                onChange={setSearch}
+                placeholder="Filter snapshots…"
+              />
+            </div>
+          ) : undefined
+        }
+        flush
+      >
         {data.snapshotsError ? (
-          <div style={{ padding: 14 }}>
+          <div style={{ padding: 18 }}>
             <ErrorNotice message={data.snapshotsError} />
           </div>
         ) : data.snapshotsLoading ? (
-          <div style={{ padding: 14 }}>
-            <LoadingState label="Listing snapshots — R2 is a few hundred milliseconds away per request…" />
+          <div style={{ padding: 20 }}>
+            <LoadingState label="Querying R2 snapshot index…" />
           </div>
-        ) : !data.snapshots || data.snapshots.length === 0 ? (
-          <div className="empty" style={{ padding: 16 }}>
-            No snapshots found
-          </div>
+        ) : snapshots.length === 0 ? (
+          <EmptyState
+            icon={<IconCloudUpload size={26} />}
+            title="No snapshots in R2 yet"
+            description="Run an on-demand backup or wait for the scheduled nightly backup window."
+          />
+        ) : filteredSnapshots.length === 0 ? (
+          <EmptyState
+            title="No snapshots match filter"
+            action={
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => {
+                  setTagFilter("all");
+                  setSearch("");
+                }}
+              >
+                Clear filters
+              </button>
+            }
+          />
         ) : (
           <div className="table-wrap">
             <table className="table">
               <thead>
                 <tr>
-                  <th>When</th>
-                  <th>Tags</th>
-                  <th>ID</th>
-                  <th className="right">Added</th>
+                  <th>Created</th>
+                  <th>Age</th>
+                  <th>Dataset Tags</th>
+                  <th>Snapshot ID</th>
+                  <th className="right">Data Added</th>
                   <th className="right">Files</th>
-                  <th className="right">Size</th>
-                  <th className="right">Age</th>
+                  <th className="right">Total Size</th>
                 </tr>
               </thead>
               <tbody>
-                {data.snapshots.map((sn) => (
+                {filteredSnapshots.map((sn) => (
                   <tr key={sn.id}>
-                    <td className="mono cell-main">{stamp(sn.time)}</td>
+                    <td className="num cell-main">{stamp(sn.time)}</td>
+                    <td className="num cell-muted">{ago(sn.time)}</td>
                     <td>
-                      <div style={{ display: "flex", gap: 4 }}>
+                      <div className="chip-list">
                         {(sn.tags ?? []).map((t) => (
-                          <Badge key={t} level="accent">{t}</Badge>
+                          <Badge key={t} level={t === "db" ? "info" : "accent"}>
+                            {t}
+                          </Badge>
                         ))}
                       </div>
                     </td>
-                    <td className="mono cell-dim">{sn.shortId}</td>
-                    <td className="right mono cell-muted">{sn.added !== undefined ? size(sn.added) : "—"}</td>
-                    <td className="right mono cell-muted">{sn.files !== undefined ? commas(sn.files) : "—"}</td>
-                    <td className="right mono cell-muted">{sn.size !== undefined ? size(sn.size) : "—"}</td>
-                    <td className="right cell-dim">{ago(sn.time)}</td>
+                    <td>
+                      <CopyCode value={sn.id} display={sn.shortId} />
+                    </td>
+                    <td className="right num cell-muted">
+                      {sn.added !== undefined ? size(sn.added) : "—"}
+                    </td>
+                    <td className="right num cell-muted">
+                      {sn.files !== undefined ? commas(sn.files) : "—"}
+                    </td>
+                    <td className="right num cell-main">
+                      {sn.size !== undefined ? size(sn.size) : "—"}
+                    </td>
                   </tr>
                 ))}
               </tbody>
@@ -187,9 +340,9 @@ export function BackupsTab({
 
       {confirmBackup && (
         <ConfirmModal
-          title="Back up to R2 now?"
-          body="Dumps the databases and sends them and the rest of the nightly set to R2. The nightly run still happens."
-          confirmLabel="Back up"
+          title="Trigger off-site backup to Cloudflare R2?"
+          body="Creates fresh database dumps and uploads them alongside configured pool paths to R2. The scheduled nightly run remains active."
+          confirmLabel="Start backup"
           onClose={() => setConfirmBackup(false)}
           onConfirm={() => {
             setConfirmBackup(false);
@@ -202,7 +355,8 @@ export function BackupsTab({
 
       {chooseSource && (
         <ModalFrame
-          title="Restore from where?"
+          title="Select Recovery Source"
+          subtitle="Both Cloudflare R2 and the mounted USB backup drive are available"
           onClose={() => setChooseSource(false)}
           footer={
             <button type="button" className="btn" onClick={() => setChooseSource(false)}>
@@ -210,29 +364,34 @@ export function BackupsTab({
             </button>
           }
         >
-          <div className="field-help">The drive's repository is readable while it's mounted.</div>
-          <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+          <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
             <button
               type="button"
-              className="btn"
-              style={{ justifyContent: "flex-start", padding: "10px 12px" }}
+              className="source-choice-btn"
               onClick={() => {
                 setChooseSource(false);
                 setRestoreSource("r2");
               }}
             >
-              R2 — the nightly backup
+              <IconCloudUpload size={18} className="accent" />
+              <div>
+                <div className="cell-main">Cloudflare R2 Repository</div>
+                <div className="field-help">Off-site encrypted nightly snapshot repository</div>
+              </div>
             </button>
             <button
               type="button"
-              className="btn"
-              style={{ justifyContent: "flex-start", padding: "10px 12px" }}
+              className="source-choice-btn"
               onClick={() => {
                 setChooseSource(false);
                 setRestoreSource("drive");
               }}
             >
-              The drive — {data.driveMount}
+              <IconUsb size={18} className="lv-info" />
+              <div>
+                <div className="cell-main">Mounted USB Backup Drive</div>
+                <div className="field-help">Local restic repository at {data.driveMount}</div>
+              </div>
             </button>
           </div>
         </ModalFrame>
@@ -240,7 +399,7 @@ export function BackupsTab({
 
       {restoreSource && (
         <TypedConfirmModal
-          title="Replace the databases?"
+          title="Overwrite live databases from backup?"
           body={restoreBody(restoreSource)}
           word="restore"
           confirmLabel="Restore databases"

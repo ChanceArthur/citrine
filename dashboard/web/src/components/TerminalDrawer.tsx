@@ -4,23 +4,32 @@ import { FitAddon } from "@xterm/addon-fit";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import "@xterm/xterm/css/xterm.css";
 import { TerminalSpec } from "../types";
-import { IconChevronDown, IconClose, IconMaximize, IconMinimize, IconPlus, IconSparkles, IconTerminal } from "./Icons";
+import {
+  IconBox,
+  IconChevronDown,
+  IconClose,
+  IconMaximize,
+  IconMinimize,
+  IconPlus,
+  IconSparkles,
+  IconTerminal,
+} from "./Icons";
 
 const DARK_TERM_THEME = {
-  background: "#0c0c0f",
-  foreground: "#f3f3f6",
-  cursor: "#f9c23c",
-  cursorAccent: "#0c0c0f",
-  selectionBackground: "rgba(249, 194, 60, 0.25)",
-  black: "#18181c",
+  background: "#0a0b0e",
+  foreground: "#f3f4f6",
+  cursor: "#f5b83d",
+  cursorAccent: "#0a0b0e",
+  selectionBackground: "rgba(245, 184, 61, 0.25)",
+  black: "#16181f",
   red: "#f87171",
   green: "#34d399",
-  yellow: "#f9c23c",
+  yellow: "#f5b83d",
   blue: "#38bdf8",
   magenta: "#c084fc",
   cyan: "#22d3ee",
-  white: "#e4e4ec",
-  brightBlack: "#6f6f7e",
+  white: "#e5e7eb",
+  brightBlack: "#6b7280",
   brightRed: "#fca5a5",
   brightGreen: "#6ee7b7",
   brightYellow: "#fde047",
@@ -31,11 +40,11 @@ const DARK_TERM_THEME = {
 };
 
 const LIGHT_TERM_THEME = {
-  background: "#fdfcf9",
+  background: "#fcfbf8",
   foreground: "#18181b",
-  cursor: "#c26a0a",
-  cursorAccent: "#fdfcf9",
-  selectionBackground: "rgba(194, 106, 10, 0.2)",
+  cursor: "#b85d08",
+  cursorAccent: "#fcfbf8",
+  selectionBackground: "rgba(184, 93, 8, 0.2)",
   black: "#18181b",
   red: "#dc2626",
   green: "#15803d",
@@ -86,7 +95,10 @@ function TerminalInstance({
   const wsRef = useRef<WebSocket | null>(null);
   const onAuthCheckRef = useRef(onAuthCheck);
   onAuthCheckRef.current = onAuthCheck;
-  const [status, setStatus] = useState<{ closed: boolean; message: string }>({ closed: false, message: "" });
+  const [status, setStatus] = useState<{ closed: boolean; message: string }>({
+    closed: false,
+    message: "",
+  });
   const [epoch, setEpoch] = useState(0);
 
   useEffect(() => {
@@ -96,7 +108,7 @@ function TerminalInstance({
     const term = new Terminal({
       cursorBlink: true,
       fontSize: 13,
-      lineHeight: 1.25,
+      lineHeight: 1.28,
       fontFamily: 'ui-monospace, "SFMono-Regular", "JetBrains Mono", Menlo, Monaco, Consolas, monospace',
       theme: theme === "dark" ? DARK_TERM_THEME : LIGHT_TERM_THEME,
       scrollback: 5000,
@@ -156,7 +168,7 @@ function TerminalInstance({
             setStatus({ closed: true, message: msg.message || "Terminal error" });
           }
         } catch {
-          // ignore
+          return;
         }
       }
     };
@@ -185,7 +197,7 @@ function TerminalInstance({
         try {
           fit.fit();
         } catch {
-          // ignore hidden
+          return;
         }
       }
     });
@@ -217,7 +229,7 @@ function TerminalInstance({
         fitRef.current?.fit();
         termRef.current?.focus();
       } catch {
-        // ignore
+        return;
       }
     }, 30);
     return () => clearTimeout(t);
@@ -237,7 +249,7 @@ function TerminalInstance({
               setEpoch((n) => n + 1);
             }}
           >
-            Reconnect
+            Reconnect session
           </button>
         </div>
       )}
@@ -256,6 +268,7 @@ export function TerminalDrawer({
   onNewAgy,
   onHide,
   onAuthCheck,
+  onHeightChange,
 }: {
   sessions: TerminalSpec[];
   activeId: string | null;
@@ -267,19 +280,30 @@ export function TerminalDrawer({
   onNewAgy: () => void;
   onHide: () => void;
   onAuthCheck: () => void;
+  onHeightChange?: (px: number) => void;
 }) {
   const [height, setHeight] = useState(340);
   const [fullscreen, setFullscreen] = useState(false);
   const [tick, setTick] = useState(0);
 
-  if (!open || sessions.length === 0) return null;
+  useEffect(() => {
+    if (!open || sessions.length === 0) {
+      onHeightChange?.(0);
+    } else if (fullscreen) {
+      onHeightChange?.(0);
+    } else {
+      onHeightChange?.(height);
+    }
+  }, [open, sessions.length, height, fullscreen, onHeightChange]);
+
+  if (sessions.length === 0) return null;
 
   const startResize = (e: React.MouseEvent) => {
     e.preventDefault();
     const startY = e.clientY;
     const startH = height;
     const onMove = (ev: MouseEvent) => {
-      const next = Math.max(180, Math.min(window.innerHeight - 100, startH + (startY - ev.clientY)));
+      const next = Math.max(200, Math.min(window.innerHeight - 100, startH + (startY - ev.clientY)));
       setHeight(next);
       setTick((t) => t + 1);
     };
@@ -293,11 +317,12 @@ export function TerminalDrawer({
 
   return (
     <section
-      className={`term-dock${fullscreen ? " fullscreen" : ""}`}
+      className={`term-dock${fullscreen ? " fullscreen" : ""}${!open ? " hidden-dock" : ""}`}
       style={{ height }}
-      aria-label="Terminal"
+      aria-label="Terminal workspace"
+      aria-hidden={!open}
     >
-      {!fullscreen && <div className="term-resize" onMouseDown={startResize} title="Drag to resize" />}
+      {!fullscreen && <div className="term-resize" onMouseDown={startResize} title="Drag to resize terminal" />}
       <div className="term-header">
         <div className="term-tabs">
           {sessions.map((s) => (
@@ -307,7 +332,13 @@ export function TerminalDrawer({
               className={`term-tab${s.id === activeId ? " active" : ""}`}
               onClick={() => onSelect(s.id)}
             >
-              {s.kind === "agy" ? <IconSparkles size={13} /> : <IconTerminal size={13} />}
+              {s.kind === "agy" ? (
+                <IconSparkles size={13} />
+              ) : s.kind === "container" ? (
+                <IconBox size={13} />
+              ) : (
+                <IconTerminal size={13} />
+              )}
               <span>{s.title}</span>
               <span
                 className="term-tab-close"
@@ -322,10 +353,10 @@ export function TerminalDrawer({
               </span>
             </button>
           ))}
-          <button type="button" className="btn btn-sm btn-ghost" onClick={onNewHost} title="New host shell">
-            <IconPlus size={13} /> Shell
+          <button type="button" className="btn btn-sm btn-ghost" onClick={onNewHost} title="Open new host shell">
+            <IconPlus size={13} /> Host shell
           </button>
-          <button type="button" className="btn btn-sm btn-ghost" onClick={onNewAgy} title="Open Antigravity">
+          <button type="button" className="btn btn-sm btn-ghost" onClick={onNewAgy} title="Launch Antigravity CLI">
             <IconSparkles size={13} /> Antigravity
           </button>
         </div>
@@ -337,8 +368,8 @@ export function TerminalDrawer({
               setFullscreen((f) => !f);
               setTick((t) => t + 1);
             }}
-            title={fullscreen ? "Restore drawer" : "Fullscreen"}
-            aria-label={fullscreen ? "Restore drawer" : "Fullscreen"}
+            title={fullscreen ? "Exit fullscreen" : "Maximize terminal"}
+            aria-label={fullscreen ? "Exit fullscreen" : "Maximize terminal"}
           >
             {fullscreen ? <IconMinimize /> : <IconMaximize />}
           </button>
@@ -346,7 +377,7 @@ export function TerminalDrawer({
             type="button"
             className="btn btn-icon btn-ghost"
             onClick={onHide}
-            title="Minimize terminal"
+            title="Minimize terminal (`)"
             aria-label="Minimize terminal"
           >
             <IconChevronDown />
@@ -358,7 +389,7 @@ export function TerminalDrawer({
           <TerminalInstance
             key={s.id}
             spec={s}
-            active={s.id === activeId}
+            active={open && s.id === activeId}
             theme={theme}
             heightTick={tick}
             onAuthCheck={onAuthCheck}

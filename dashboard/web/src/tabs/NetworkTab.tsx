@@ -1,183 +1,279 @@
+import { useMemo, useState } from "react";
 import { NetworkDTO } from "../types";
 import { linkSpeed, rate } from "../format";
-import { Badge, Card, Dot, ErrorNotice, LoadingState, Sparkline } from "../components/Widgets";
+import {
+  IconActivity,
+  IconAlertTriangle,
+  IconExternalLink,
+  IconGlobe,
+  IconServer,
+} from "../components/Icons";
+import {
+  Badge,
+  Card,
+  CopyCode,
+  Dot,
+  EmptyState,
+  ErrorNotice,
+  LoadingState,
+  SearchInput,
+  Sparkline,
+} from "../components/Widgets";
 
 export function NetworkTab({ data }: { data?: NetworkDTO }) {
+  const [peerSearch, setPeerSearch] = useState("");
+  const [onlineOnly, setOnlineOnly] = useState(false);
+
+  const peers = data?.peers ?? [];
+  const filteredPeers = useMemo(() => {
+    const q = peerSearch.trim().toLowerCase();
+    return peers.filter((p) => {
+      if (onlineOnly && !p.online) return false;
+      if (!q) return true;
+      return `${p.name} ${p.os} ${p.ip} ${p.status}`.toLowerCase().includes(q);
+    });
+  }, [peers, peerSearch, onlineOnly]);
+
   if (!data) {
-    return <LoadingState label="Reading network…" />;
+    return <LoadingState label="Inspecting Tailnet mesh and host interfaces…" />;
   }
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+    <div className="page-stack">
       <Card
-        title="Tailnet"
-        sub={data.version ? `tailscale ${data.version}` : undefined}
+        title="Tailnet Mesh Identity"
+        sub={data.version ? `Tailscale ${data.version}` : "Encrypted WireGuard mesh node"}
+        icon={<IconGlobe size={18} />}
         actions={
           data.tailnetOk ? (
-            <Badge level={data.level}>
-              <Dot level={data.level} />
+            <Badge level={data.level} dot>
               {data.state}
             </Badge>
           ) : undefined
         }
       >
         {data.tailnetLoading ? (
-          <LoadingState label="Asking tailscaled…" />
+          <LoadingState label="Querying tailscaled daemon…" />
         ) : data.tailnetError ? (
           <ErrorNotice message={data.tailnetError} />
         ) : (
-          <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-            <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
-              <span className="mono cell-main" style={{ fontSize: 14 }}>
-                {data.dns}
-              </span>
-              {(data.ips ?? []).map((ip) => (
-                <Badge key={ip}>{ip}</Badge>
-              ))}
-              {(data.tags ?? []).map((tag) => (
-                <Badge key={tag} level="accent">
-                  {tag}
-                </Badge>
-              ))}
-              {data.exitOption && <Badge level="info">exit node offered</Badge>}
+          <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+            <div className="tailnet-identity-bar">
+              <div>
+                <span className="mini-stat-label">MagicDNS Hostname</span>
+                <div style={{ marginTop: 4 }}>
+                  <CopyCode value={data.dns} className="copy-code-lg" />
+                </div>
+              </div>
+
+              {(data.ips ?? []).length > 0 && (
+                <div>
+                  <span className="mini-stat-label">Tailnet Addresses</span>
+                  <div className="chip-list" style={{ marginTop: 4 }}>
+                    {(data.ips ?? []).map((ip) => (
+                      <CopyCode key={ip} value={ip} />
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {((data.tags ?? []).length > 0 || data.exitOption) && (
+                <div>
+                  <span className="mini-stat-label">ACL Tags & Capabilities</span>
+                  <div className="chip-list" style={{ marginTop: 4 }}>
+                    {(data.tags ?? []).map((tag) => (
+                      <Badge key={tag} level="accent">
+                        {tag}
+                      </Badge>
+                    ))}
+                    {data.exitOption && <Badge level="info">Exit node advertised</Badge>}
+                  </div>
+                </div>
+              )}
             </div>
 
             {data.health && data.health.length > 0 && (
-              <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+              <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
                 {data.health.map((h, i) => (
                   <div key={i} className="notice-box warn">
-                    ! {h}
+                    <IconAlertTriangle size={16} className="notice-icon" />
+                    <div>{h}</div>
                   </div>
                 ))}
               </div>
             )}
 
             {data.routes && data.routes.length > 0 ? (
-              <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", paddingTop: 6, borderTop: "1px solid var(--border)" }}>
-                <span className="dim" style={{ fontSize: 12 }}>
-                  Serves
-                </span>
-                {data.routes.map((rt) => {
-                  const isHTTP = !rt.target.startsWith("tcp ") && data.dns;
-                  const portNum = rt.port.split("/")[0];
-                  const href = isHTTP
-                    ? `https://${data.dns}${portNum === "443" ? "" : ":" + portNum}${rt.port.includes("/") ? rt.port.slice(rt.port.indexOf("/")) : ""}`
-                    : undefined;
-                  const content = (
-                    <>
-                      <span className="accent mono">:{rt.port}</span>
-                      <span className="dim">→</span>
-                      <span>{rt.servedBy}</span>
-                    </>
-                  );
-                  return href ? (
-                    <a
-                      key={rt.port}
-                      className="route-pill"
-                      href={href}
-                      target="_blank"
-                      rel="noreferrer"
-                    >
-                      {content}
-                    </a>
-                  ) : (
-                    <span key={rt.port} className="route-pill">
-                      {content}
-                    </span>
-                  );
-                })}
+              <div className="detail-section">
+                <div className="detail-section-title">Published Tailscale Serve Endpoints</div>
+                <div className="routes-grid">
+                  {data.routes.map((rt) => {
+                    const isHTTP = !rt.target.startsWith("tcp ") && Boolean(data.dns);
+                    const portNum = rt.port.split("/")[0];
+                    const href = isHTTP
+                      ? `https://${data.dns}${portNum === "443" ? "" : ":" + portNum}${rt.port.includes("/") ? rt.port.slice(rt.port.indexOf("/")) : ""}`
+                      : undefined;
+                    const inner = (
+                      <>
+                        <div className="route-card-top">
+                          <span className="mono accent" style={{ fontWeight: 600 }}>
+                            :{rt.port}
+                          </span>
+                          {href && <IconExternalLink size={13} className="muted" />}
+                        </div>
+                        <div className="route-card-target">{rt.servedBy}</div>
+                        <div className="route-card-raw mono">{rt.target}</div>
+                      </>
+                    );
+                    return href ? (
+                      <a
+                        key={rt.port}
+                        className="route-card interactive"
+                        href={href}
+                        target="_blank"
+                        rel="noreferrer"
+                      >
+                        {inner}
+                      </a>
+                    ) : (
+                      <div key={rt.port} className="route-card">
+                        {inner}
+                      </div>
+                    );
+                  })}
+                </div>
               </div>
             ) : data.serveError ? (
-              <div className="dim" style={{ fontSize: 12 }}>
-                Serves: {data.serveError}
-              </div>
+              <div className="field-help">Tailscale Serve: {data.serveError}</div>
             ) : null}
           </div>
         )}
       </Card>
 
-      <Card title="Interfaces" flush>
+      <Card
+        title="Network Interfaces"
+        sub="Host links, assigned addresses, and live throughput"
+        icon={<IconActivity size={18} />}
+      >
         {data.ifacesLoading ? (
-          <div style={{ padding: 14 }}>
-            <LoadingState label="Reading interfaces…" />
-          </div>
+          <LoadingState label="Reading host network interfaces…" />
         ) : data.ifacesError ? (
-          <div style={{ padding: 14 }}>
-            <ErrorNotice message={data.ifacesError} />
-          </div>
+          <ErrorNotice message={data.ifacesError} />
+        ) : !data.interfaces || data.interfaces.length === 0 ? (
+          <EmptyState title="No network interfaces reported" />
         ) : (
-          <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>Interface</th>
-                  <th>State</th>
-                  <th>Addresses</th>
-                  <th className="right">Speed</th>
-                  <th>Traffic</th>
-                  <th className="right">Activity</th>
-                </tr>
-              </thead>
-              <tbody>
-                {(data.interfaces ?? []).map((it) => (
-                  <tr key={it.name}>
-                    <td className="mono cell-main">{it.name}</td>
-                    <td>
-                      <span className={`cell-state lv-${it.level}`}>
-                        <Dot level={it.level} />
-                        {it.state}
-                      </span>
-                    </td>
-                    <td className="mono cell-muted">{(it.addrs ?? []).join(", ") || "—"}</td>
-                    <td className="right mono cell-muted">{linkSpeed(it.speed)}</td>
-                    <td className="mono cell-muted" style={{ whiteSpace: "nowrap" }}>
-                      <span className="dim">↓ </span>
-                      {rate(it.rxRate)}
-                      <span className="dim" style={{ marginLeft: 10 }}>↑ </span>
-                      {rate(it.txRate)}
-                    </td>
-                    <td className="right">
-                      <div style={{ display: "inline-flex", justifyContent: "flex-end" }}>
-                        <Sparkline values={it.hist} color="var(--info)" width={92} height={18} />
-                      </div>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+          <div className="iface-grid">
+            {data.interfaces.map((it) => (
+              <div key={it.name} className="iface-card">
+                <div className="iface-card-head">
+                  <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                    <Dot level={it.level} pulse={it.level === "ok"} />
+                    <span className="mono cell-main" style={{ fontSize: 14 }}>
+                      {it.name}
+                    </span>
+                    <Badge level={it.level}>{it.state}</Badge>
+                  </div>
+                  {it.speed > 0 && <span className="num muted">{linkSpeed(it.speed)}</span>}
+                </div>
+
+                <div className="iface-addrs">
+                  {(it.addrs ?? []).length > 0 ? (
+                    (it.addrs ?? []).map((addr) => (
+                      <code key={addr} className="inline-code mono">
+                        {addr}
+                      </code>
+                    ))
+                  ) : (
+                    <span className="dim">No IP address assigned</span>
+                  )}
+                </div>
+
+                <div className="iface-rates num">
+                  <span>
+                    <span className="dim">↓ </span>
+                    {rate(it.rxRate)}
+                  </span>
+                  <span>
+                    <span className="dim">↑ </span>
+                    {rate(it.txRate)}
+                  </span>
+                </div>
+
+                <Sparkline values={it.hist} color="var(--info)" height={28} responsive />
+              </div>
+            ))}
           </div>
         )}
       </Card>
 
-      {data.peers && data.peers.length > 0 && (
-        <Card title="Peers" sub={`${data.onlinePeers} of ${data.peers.length} online`} flush>
-          <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>Peer</th>
-                  <th>OS</th>
-                  <th>Address</th>
-                  <th>Status</th>
-                </tr>
-              </thead>
-              <tbody>
-                {data.peers.map((p) => (
-                  <tr key={p.name + p.ip}>
-                    <td>
-                      <span className="cell-state">
-                        <Dot level={p.level} />
-                        <span className="cell-main">{p.name}</span>
-                      </span>
-                    </td>
-                    <td className="cell-dim">{p.os}</td>
-                    <td className="mono cell-muted">{p.ip || "—"}</td>
-                    <td className={`lv-${p.level}`}>{p.status}</td>
+      {peers.length > 0 && (
+        <Card
+          title="Tailnet Peers"
+          sub={`${data.onlinePeers} of ${peers.length} mesh devices online`}
+          icon={<IconServer size={18} />}
+          actions={
+            <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+              <div className="segmented">
+                <button
+                  type="button"
+                  className={`seg-btn${!onlineOnly ? " active" : ""}`}
+                  onClick={() => setOnlineOnly(false)}
+                >
+                  All <span className="seg-count">{peers.length}</span>
+                </button>
+                <button
+                  type="button"
+                  className={`seg-btn${onlineOnly ? " active" : ""}`}
+                  onClick={() => setOnlineOnly(true)}
+                >
+                  Online <span className="seg-count">{data.onlinePeers}</span>
+                </button>
+              </div>
+              <SearchInput
+                value={peerSearch}
+                onChange={setPeerSearch}
+                placeholder="Filter peers…"
+              />
+            </div>
+          }
+          flush
+        >
+          {filteredPeers.length === 0 ? (
+            <EmptyState title="No peers match your filter" />
+          ) : (
+            <div className="table-wrap">
+              <table className="table">
+                <thead>
+                  <tr>
+                    <th>Peer Device</th>
+                    <th>Operating System</th>
+                    <th>Tailnet IP</th>
+                    <th>Connection Path</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                </thead>
+                <tbody>
+                  {filteredPeers.map((p) => (
+                    <tr key={p.name + p.ip}>
+                      <td>
+                        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                          <Dot level={p.level} pulse={p.active} />
+                          <span className="cell-main">{p.name}</span>
+                          {p.exitNode && <Badge level="info">Exit node</Badge>}
+                        </div>
+                      </td>
+                      <td>
+                        {p.os ? <Badge>{p.os}</Badge> : <span className="dim">—</span>}
+                      </td>
+                      <td>{p.ip ? <CopyCode value={p.ip} /> : <span className="dim">—</span>}</td>
+                      <td>
+                        <span className={`lv-${p.level}`}>{p.status}</span>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
         </Card>
       )}
     </div>

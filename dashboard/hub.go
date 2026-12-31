@@ -418,9 +418,24 @@ func (h *hub) schedule(force bool) {
 		return
 	}
 
-	seen := map[kind]bool{kSys: true, kZone: true}
-	wanted := []kind{kSys, kZone}
-	if h.scrubbingLocked() {
+	seen := map[kind]bool{kSys: true, kZone: true, kContainers: true, kFailed: true}
+	wanted := []kind{kSys, kZone, kContainers, kFailed}
+	for _, initKind := range []struct {
+		k     kind
+		ready bool
+	}{
+		{kUnits, h.s.units.ok || h.s.units.err != nil},
+		{kUserUnits, h.s.userUnits.ok || h.s.userUnits.err != nil},
+		{kPool, h.s.pool.ok || h.s.pool.err != nil},
+		{kOstree, h.s.ostree.ok || h.s.ostree.err != nil},
+		{kTailnet, h.s.tailnet.ok || h.s.tailnet.err != nil},
+	} {
+		if !initKind.ready && !seen[initKind.k] {
+			seen[initKind.k] = true
+			wanted = append(wanted, initKind.k)
+		}
+	}
+	if h.scrubbingLocked() && !seen[kScrub] {
 		seen[kScrub] = true
 		wanted = append(wanted, kScrub)
 	}
@@ -1071,8 +1086,41 @@ type countDTO struct {
 	N     int    `json:"n"`
 }
 
+type navSummaryContainerDTO struct {
+	Name    string `json:"name"`
+	Unit    string `json:"unit"`
+	Running bool   `json:"running"`
+	Level   string `json:"level"`
+}
+
+type navSummaryDTO struct {
+	ContainersReady   bool                     `json:"containersReady"`
+	ContainersTotal   int                      `json:"containersTotal"`
+	ContainersRunning int                      `json:"containersRunning"`
+	ContainersSick    int                      `json:"containersSick"`
+	ContainersPending int                      `json:"containersPending"`
+	ContainersLevel   string                   `json:"containersLevel"`
+	ContainerList     []navSummaryContainerDTO `json:"containerList,omitempty"`
+	FailedReady       bool                     `json:"failedReady"`
+	FailedUnits       int                      `json:"failedUnits"`
+	PoolReady         bool                     `json:"poolReady"`
+	PoolMounted       bool                     `json:"poolMounted"`
+	PoolLevel         string                   `json:"poolLevel"`
+	PoolFrac          float64                  `json:"poolFrac"`
+	ScrubActive       bool                     `json:"scrubActive"`
+	BackupRunning     bool                     `json:"backupRunning"`
+	BackupLevel       string                   `json:"backupLevel"`
+	OSUpdatePending   string                   `json:"osUpdatePending,omitempty"`
+	OSStaged          string                   `json:"osStaged,omitempty"`
+	OSPinned          bool                     `json:"osPinned"`
+	TailnetReady      bool                     `json:"tailnetReady"`
+	TailnetLevel      string                   `json:"tailnetLevel"`
+	OnlinePeers       int                      `json:"onlinePeers"`
+}
+
 type stateDTO struct {
 	Meta       metaDTO        `json:"meta"`
+	Summary    navSummaryDTO  `json:"summary"`
 	Tab        string         `json:"tab"`
 	Window     string         `json:"window"`
 	Bots       bool           `json:"bots"`
@@ -1522,11 +1570,12 @@ func (h *hub) viewFor(tab, window string, bots bool) stateDTO {
 	defer h.mu.RUnlock()
 
 	st := stateDTO{
-		Meta:   h.metaLocked(),
-		Tab:    tab,
-		Window: win,
-		Bots:   bots,
-		Tasks:  h.tasksLocked(),
+		Meta:    h.metaLocked(),
+		Summary: h.navSummaryLocked(),
+		Tab:     tab,
+		Window:  win,
+		Bots:    bots,
+		Tasks:   h.tasksLocked(),
 	}
 	switch tab {
 	case "containers":
@@ -1561,6 +1610,106 @@ func (h *hub) viewFor(tab, window string, bots bool) stateDTO {
 		st.Overview = &v
 	}
 	return st
+}
+
+func (h *hub) navSummaryLocked() navSummaryDTO {
+	s := &h.s
+	out := navSummaryDTO{
+		ContainersLevel: "none",
+		PoolLevel:       "none",
+		BackupLevel:     "none",
+		TailnetLevel:    "none",
+		ScrubActive:     h.scrubbingLocked() || (s.scrub.ok && s.scrub.val.status == "running"),
+	}
+
+	if s.pods.ok {
+		out.ContainersReady = true
+		cs := h.containersLocked()
+		out.ContainersTotal = len(cs)
+		out.ContainerList = make([]navSummaryContainerDTO, 0, len(cs))
+		worstLv := lvOK
+		if len(cs) == 0 {
+			worstLv = lvWarn
+		}
+		for _, c := range cs {
+			lv, _ := c.state()
+			if c.running {
+				out.ContainersRunning++
+			}
+			if lv != lvOK {
+				out.ContainersSick++
+				worstLv = worst(worstLv, lv)
+			}
+			if c.pending == "pending" {
+				out.ContainersPending++
+			}
+			out.ContainerList = append(out.ContainerList, navSummaryContainerDTO{
+				Name:    c.q.name,
+				Unit:    c.q.unit,
+				Running: c.running,
+				Level:   lv.String(),
+			})
+		}
+		out.ContainersLevel = worstLv.String()
+	} else if s.pods.err != nil {
+		out.ContainersReady = true
+		out.ContainersLevel = "bad"
+	}
+
+	if s.failed.ok {
+		out.FailedReady = true
+		out.FailedUnits = len(s.failed.val)
+	}
+
+	if s.pool.ok {
+		out.PoolReady = true
+		out.PoolMounted = s.pool.val.mounted
+		lv, _ := s.pool.val.health()
+		out.PoolLevel = lv.String()
+		out.PoolFrac = s.pool.val.frac()
+	} else if s.pool.err != nil {
+		out.PoolReady = true
+		out.PoolLevel = "bad"
+	}
+
+	if s.units.ok {
+		bkp := h.overviewBackupsLocked()
+		out.BackupLevel = bkp.Level
+		out.BackupRunning = h.unitLocked("citrine-backup.service").active == "activating" || s.drive.val.mounted
+	}
+
+	if s.ostree.ok {
+		out.OSUpdatePending = s.ostree.val.update
+		if staged, ok := s.ostree.val.staged(); ok {
+			out.OSStaged = staged.name()
+		}
+		if booted, ok := s.ostree.val.booted(); ok {
+			t := booted.tag()
+			out.OSPinned = t != "" && t != "latest"
+		}
+	}
+
+	if s.tailnet.ok {
+		out.TailnetReady = true
+		tn := s.tailnet.val
+		lv := lvOK
+		if tn.state != "Running" {
+			lv = lvBad
+		} else if !tn.self.online {
+			lv = lvWarn
+		}
+		out.TailnetLevel = lv.String()
+		for _, p := range tn.peers {
+			if p.online {
+				out.OnlinePeers++
+			}
+		}
+	} else if s.tailnet.err != nil {
+		out.TailnetReady = true
+		out.TailnetLevel = "bad"
+	}
+
+	return out
 }
 
 func (h *hub) metaLocked() metaDTO {

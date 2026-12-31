@@ -1,9 +1,25 @@
 import { useEffect, useMemo, useState } from "react";
 import { BlockedDTO, ShieldEventDTO, WindowId } from "../types";
 import { ago, commas, plural, stamp } from "../format";
-import { Badge, BarChart, Card, ErrorNotice, Histogram, LoadingState } from "../components/Widgets";
+import { IconClose, IconShield } from "../components/Icons";
+import {
+  Badge,
+  BarChart,
+  Card,
+  CopyCode,
+  EmptyState,
+  ErrorNotice,
+  LoadingState,
+  SearchInput,
+  TimeSeriesChart,
+} from "../components/Widgets";
 
-const WINDOWS: WindowId[] = ["1h", "24h", "7d", "30d"];
+const WINDOWS: { id: WindowId; label: string }[] = [
+  { id: "1h", label: "1h" },
+  { id: "24h", label: "24h" },
+  { id: "7d", label: "7d" },
+  { id: "30d", label: "30d" },
+];
 
 export function BlockedTab({
   data,
@@ -15,13 +31,19 @@ export function BlockedTab({
   onWindowChange: (w: WindowId) => void;
 }) {
   const [blockerFilter, setBlockerFilter] = useState("");
+  const [eventSearch, setEventSearch] = useState("");
   const [selectedIdx, setSelectedIdx] = useState(0);
 
   const allEvents = data?.events ?? [];
   const shown = useMemo(() => {
-    if (!blockerFilter) return allEvents;
-    return allEvents.filter((e) => e.blocker === blockerFilter);
-  }, [allEvents, blockerFilter]);
+    const q = eventSearch.trim().toLowerCase();
+    return allEvents.filter((e) => {
+      if (blockerFilter && e.blocker !== blockerFilter) return false;
+      if (!q) return true;
+      const hay = `${e.ip} ${e.country} ${e.asn} ${e.blocker} ${e.rule} ${e.what} ${e.path} ${e.host} ${e.ray} ${e.agent}`.toLowerCase();
+      return hay.includes(q);
+    });
+  }, [allEvents, blockerFilter, eventSearch]);
 
   useEffect(() => {
     if (blockerFilter && !allEvents.some((e) => e.blocker === blockerFilter)) {
@@ -31,172 +53,270 @@ export function BlockedTab({
 
   useEffect(() => {
     setSelectedIdx(0);
-  }, [blockerFilter, windowId]);
+  }, [blockerFilter, eventSearch, windowId]);
 
   const selected: ShieldEventDTO | undefined = shown[Math.min(selectedIdx, Math.max(0, shown.length - 1))];
   const tr = data?.traffic;
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-      <div className="toolbar">
-        <div className="toolbar-group">
-          <div className="segmented" role="group" aria-label="Time window">
+    <div className="page-stack">
+      <div className="control-bar">
+        <div className="control-bar-left">
+          <div className="segmented" role="group" aria-label="Security time window">
             {WINDOWS.map((w) => (
               <button
-                key={w}
+                key={w.id}
                 type="button"
-                className={`seg-btn${windowId === w ? " active" : ""}`}
-                onClick={() => onWindowChange(w)}
+                className={`seg-btn${windowId === w.id ? " active" : ""}`}
+                onClick={() => onWindowChange(w.id)}
               >
-                {w}
+                {w.label}
               </button>
             ))}
           </div>
+
           {blockerFilter && (
             <button
               type="button"
               className="btn btn-sm btn-accent-soft"
               onClick={() => setBlockerFilter("")}
             >
-              Blocker: {blockerFilter} ×
+              <span>Rule: {blockerFilter}</span>
+              <IconClose size={12} />
             </button>
           )}
         </div>
-        <span className="dim" style={{ fontSize: 12 }}>
-          Who Cloudflare stopped · click a blocker bar to filter
-        </span>
+
+        <span className="field-help">Select any blocker bar below to filter security events</span>
       </div>
 
-      <Card title="Stopped">
+      <Card
+        title="Mitigated Threat Volume"
+        sub={
+          tr?.ok
+            ? `${plural(tr.stopped, "request", "requests")} blocked, challenged, or trapped over the last ${windowId}`
+            : `Cloudflare WAF & shield mitigations over the last ${windowId}`
+        }
+        icon={<IconShield size={18} />}
+        actions={
+          tr?.ok ? (
+            <Badge level={tr.stopped > 0 ? "bad" : "ok"}>{commas(tr.stopped)} stopped</Badge>
+          ) : undefined
+        }
+      >
         {!tr || (!tr.ok && !tr.error) ? (
-          <LoadingState label={`Asking Cloudflare about the last ${windowId}…`} />
+          <LoadingState label={`Querying Cloudflare security analytics for the last ${windowId}…`} />
         ) : !tr.ok && tr.error ? (
-          <ErrorNotice prefix="Can't read Cloudflare's analytics" message={tr.error} />
+          <ErrorNotice prefix="Cloudflare analytics unavailable" message={tr.error} />
         ) : (
-          <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-            <div style={{ fontSize: 15, fontWeight: 600 }} className="num">
-              {plural(tr.stopped, "request", "requests")}{" "}
-              <span className="muted" style={{ fontWeight: 400 }}>
-                blocked, challenged or trapped
-              </span>
-            </div>
-            <Histogram values={tr.histStopped} color="var(--bad)" startLabel={`${windowId} ago`} />
-          </div>
+          <TimeSeriesChart
+            values={tr.histStopped}
+            color="var(--bad)"
+            windowId={windowId}
+            startLabel={`${windowId} ago`}
+            unit="stopped requests"
+          />
         )}
       </Card>
 
-      {!data || (!data.stopsOk && !data.stopsError) ? (
-        <Card title="Stops" sub="what Cloudflare knew">
-          <LoadingState label="Asking Cloudflare for its security events…" />
-        </Card>
-      ) : data.stopsError ? (
-        <Card title="Stops" sub="what Cloudflare knew">
-          <ErrorNotice prefix="Can't read Cloudflare's security events" message={data.stopsError} />
-        </Card>
-      ) : shown.length === 0 ? (
-        <Card title="Stops" sub="what Cloudflare knew">
-          <div className="empty">Nothing stopped</div>
-        </Card>
-      ) : (
-        <div className="split-master">
-          <Card
-            title="Stops"
-            sub={
-              blockerFilter
-                ? `the latest ${plural(shown.length, "event", "events")} from ${blockerFilter} of ${commas(allEvents.length)}`
-                : `the latest ${plural(shown.length, "event", "events")}`
-            }
-            flush
-          >
-            <div className="table-wrap" style={{ maxHeight: 460, overflowY: "auto" }}>
-              <table className="table">
-                <thead>
-                  <tr>
-                    <th>When</th>
-                    <th>What</th>
-                    <th>From</th>
-                    <th>Address</th>
-                    <th>Path</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {shown.map((ev, i) => (
-                    <tr
-                      key={`${ev.ray}-${ev.at}-${i}`}
-                      className={`clickable${selectedIdx === i ? " selected" : ""}`}
-                      onClick={() => setSelectedIdx(i)}
-                    >
-                      <td className="mono cell-muted" style={{ whiteSpace: "nowrap" }}>
-                        {ago(ev.at)}
-                      </td>
-                      <td className="cell-trunc" style={{ maxWidth: 190 }} title={ev.blocker}>
-                        {ev.blocker}
-                      </td>
-                      <td className="mono cell-muted">{ev.country || "—"}</td>
-                      <td className="mono cell-main">{ev.ip}</td>
-                      <td className="mono cell-dim cell-trunc" style={{ maxWidth: 200 }} title={ev.path}>
-                        {ev.path}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </Card>
-
-          {selected && (
+      {(tr?.ok || data?.stopsOk) && (
+        <div className="grid-2">
+          {data?.stopsOk && (
             <Card
-              title={<span className="mono">{selected.ip}</span>}
-              actions={selected.count > 1 ? <Badge level="bad">{commas(selected.count)}×</Badge> : undefined}
+              title="Top WAF Rules & Blockers"
+              sub="Click a rule to filter the event log below"
+              actions={
+                blockerFilter ? (
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-ghost"
+                    onClick={() => setBlockerFilter("")}
+                  >
+                    Clear filter
+                  </button>
+                ) : undefined
+              }
             >
-              <div className="kv-grid">
-                <span className="kv-k">when</span>
-                <span className="kv-v mono">
-                  {stamp(selected.at)} · {ago(selected.at)}
-                </span>
-                <span className="kv-k">what</span>
-                <span className="kv-v">{selected.what || "—"}</span>
-                <span className="kv-k">rule</span>
-                <span className="kv-v">{selected.rule || "—"}</span>
-                <span className="kv-k">ray</span>
-                <span className="kv-v mono">{selected.ray || "—"}</span>
-                <span className="kv-k">address</span>
-                <span className="kv-v mono">{selected.ip || "—"}</span>
-                <span className="kv-k">network</span>
-                <span className="kv-v mono">{selected.asn || "—"}</span>
-                <span className="kv-k">country</span>
-                <span className="kv-v mono">{selected.country || "—"}</span>
-                <span className="kv-k">request</span>
-                <span className="kv-v mono" style={{ fontSize: 12 }}>
-                  {[selected.method, selected.host + selected.path].filter(Boolean).join(" ") || "—"}
-                </span>
-                <span className="kv-k">user-agent</span>
-                <span className="kv-v mono" style={{ fontSize: 12 }}>
-                  {selected.agent || "—"}
-                </span>
-              </div>
+              <BarChart
+                items={data.blockers}
+                color="var(--warn)"
+                activeLabel={blockerFilter}
+                onSelect={(label) => setBlockerFilter((cur) => (cur === label ? "" : label))}
+              />
+            </Card>
+          )}
+          {tr?.ok && (
+            <Card title="Mitigation Sources" sub="Cloudflare security engine breakdown">
+              <BarChart items={data?.security} color="var(--bad)" />
             </Card>
           )}
         </div>
       )}
 
-      <div className="grid-2">
-        {tr?.ok && (
-          <Card title="Security">
-            <BarChart items={data?.security} color="var(--bad)" />
+      {!data || (!data.stopsOk && !data.stopsError) ? (
+        <Card title="Security Events" sub="Individual firewall and shield mitigations">
+          <LoadingState label="Querying Cloudflare firewall events…" />
+        </Card>
+      ) : data.stopsError ? (
+        <Card title="Security Events" sub="Individual firewall and shield mitigations">
+          <ErrorNotice prefix="Unable to load firewall events" message={data.stopsError} />
+        </Card>
+      ) : allEvents.length === 0 ? (
+        <Card title="Security Events" sub="Individual firewall and shield mitigations">
+          <EmptyState
+            icon={<IconShield size={26} className="lv-ok" />}
+            title="No threat events recorded"
+            description="No requests were blocked or challenged during this time window."
+          />
+        </Card>
+      ) : (
+        <div className="split-master">
+          <Card
+            title="Security Event Log"
+            sub={
+              blockerFilter || eventSearch
+                ? `Showing ${commas(shown.length)} of ${commas(allEvents.length)} events`
+                : `Latest ${plural(shown.length, "mitigation event", "mitigation events")}`
+            }
+            icon={<IconShield size={18} />}
+            actions={
+              <SearchInput
+                value={eventSearch}
+                onChange={setEventSearch}
+                placeholder="Filter IP, path, ASN, ray…"
+              />
+            }
+            flush
+          >
+            {shown.length === 0 ? (
+              <EmptyState
+                title="No events match active filters"
+                action={
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => {
+                      setBlockerFilter("");
+                      setEventSearch("");
+                    }}
+                  >
+                    Clear filters
+                  </button>
+                }
+              />
+            ) : (
+              <div className="table-wrap" style={{ maxHeight: 480, overflowY: "auto" }}>
+                <table className="table">
+                  <thead>
+                    <tr>
+                      <th>Time</th>
+                      <th>Rule / Blocker</th>
+                      <th>Country</th>
+                      <th>Source IP</th>
+                      <th>Target Path</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {shown.map((ev, i) => (
+                      <tr
+                        key={`${ev.ray}-${ev.at}-${i}`}
+                        className={`clickable${selectedIdx === i ? " selected" : ""}`}
+                        onClick={() => setSelectedIdx(i)}
+                      >
+                        <td className="num cell-muted nowrap">{ago(ev.at)}</td>
+                        <td className="cell-trunc" style={{ maxWidth: 185 }} title={ev.blocker}>
+                          <Badge level="warn">{ev.blocker}</Badge>
+                        </td>
+                        <td>
+                          {ev.country ? (
+                            <span className="mono uppercase-tag">{ev.country}</span>
+                          ) : (
+                            <span className="dim">—</span>
+                          )}
+                        </td>
+                        <td>
+                          <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                            <span className="mono cell-main">{ev.ip}</span>
+                            {ev.count > 1 && <Badge level="bad">{commas(ev.count)}×</Badge>}
+                          </div>
+                        </td>
+                        <td className="mono cell-muted cell-trunc" style={{ maxWidth: 210 }} title={ev.path}>
+                          {ev.path}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </Card>
-        )}
-        {data?.stopsOk && (
-          <Card title="Blockers" sub="click to filter">
-            <BarChart
-              items={data.blockers}
-              color="var(--warn)"
-              activeLabel={blockerFilter}
-              onSelect={(label) => setBlockerFilter((cur) => (cur === label ? "" : label))}
-            />
-          </Card>
-        )}
-      </div>
+
+          {selected && (
+            <Card
+              className="inspector-card"
+              title={<CopyCode value={selected.ip} />}
+              sub={selected.blocker || "Mitigated security event"}
+              actions={
+                <div style={{ display: "flex", gap: 6 }}>
+                  {selected.country && <Badge level="accent">{selected.country}</Badge>}
+                  {selected.count > 1 && <Badge level="bad">{commas(selected.count)}× hits</Badge>}
+                </div>
+              }
+            >
+              <div className="detail-section" style={{ borderTop: "none", paddingTop: 0 }}>
+                <div className="detail-section-title">Blocked HTTP Request</div>
+                <div className="code-callout mono">
+                  {selected.method && <strong className="lv-bad">{selected.method} </strong>}
+                  <span>{selected.host + selected.path || selected.path || "—"}</span>
+                </div>
+              </div>
+
+              <dl className="detail-list">
+                <div className="detail-row">
+                  <dt>Timestamp</dt>
+                  <dd className="num">
+                    <span className="cell-main">{stamp(selected.at)}</span>
+                    <span className="dim"> ({ago(selected.at)})</span>
+                  </dd>
+                </div>
+                <div className="detail-row">
+                  <dt>Action Taken</dt>
+                  <dd>{selected.what || "—"}</dd>
+                </div>
+                {selected.rule && (
+                  <div className="detail-row">
+                    <dt>Matched Rule</dt>
+                    <dd>{selected.rule}</dd>
+                  </div>
+                )}
+                {selected.source && (
+                  <div className="detail-row">
+                    <dt>Engine Source</dt>
+                    <dd className="mono">{selected.source}</dd>
+                  </div>
+                )}
+                <div className="detail-row">
+                  <dt>ASN / Network</dt>
+                  <dd className="mono">{selected.asn || "—"}</dd>
+                </div>
+                {selected.ray && (
+                  <div className="detail-row">
+                    <dt>Cloudflare Ray</dt>
+                    <dd>
+                      <CopyCode value={selected.ray} />
+                    </dd>
+                  </div>
+                )}
+              </dl>
+
+              <div className="detail-section">
+                <div className="detail-section-title">Client User-Agent</div>
+                <div className="code-callout mono">{selected.agent || "—"}</div>
+              </div>
+            </Card>
+          )}
+        </div>
+      )}
     </div>
   );
 }

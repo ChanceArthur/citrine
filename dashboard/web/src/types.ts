@@ -53,6 +53,38 @@ export interface MetaDTO {
   busy: boolean;
 }
 
+export interface NavSummaryContainerDTO {
+  name: string;
+  unit: string;
+  running: boolean;
+  level: Level;
+}
+
+export interface NavSummaryDTO {
+  containersReady: boolean;
+  containersTotal: number;
+  containersRunning: number;
+  containersSick: number;
+  containersPending: number;
+  containersLevel: Level;
+  containerList?: NavSummaryContainerDTO[];
+  failedReady: boolean;
+  failedUnits: number;
+  poolReady: boolean;
+  poolMounted: boolean;
+  poolLevel: Level;
+  poolFrac: number;
+  scrubActive: boolean;
+  backupRunning: boolean;
+  backupLevel: Level;
+  osUpdatePending?: string;
+  osStaged?: string;
+  osPinned: boolean;
+  tailnetReady: boolean;
+  tailnetLevel: Level;
+  onlinePeers: number;
+}
+
 export interface LogLine {
   at: string;
   prio: number;
@@ -476,6 +508,7 @@ export interface BlockedDTO {
 
 export interface StateDTO {
   meta: MetaDTO;
+  summary?: NavSummaryDTO;
   tab: TabId;
   window: WindowId;
   bots: boolean;
