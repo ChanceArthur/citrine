@@ -35,6 +35,7 @@ func newTestServer(t *testing.T) (*server, *httptest.Server) {
 	})
 	s.hub.disablePoll = true
 	s.hub.s.sudo = sudoAsks
+	s.passkeys = newPasskeyStore(filepath.Join(t.TempDir(), "passkeys.json"))
 	s.auth.verify = func(pw []byte) error {
 		if string(pw) == "secret-pass" {
 			return nil

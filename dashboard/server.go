@@ -43,9 +43,10 @@ type secretsCall struct {
 }
 
 type server struct {
-	hub  *hub
-	auth *authStore
-	mux  *http.ServeMux
+	hub      *hub
+	auth     *authStore
+	passkeys *passkeyStore
+	mux      *http.ServeMux
 
 	eventsSem    chan struct{}
 	logStreamSem chan struct{}
@@ -78,6 +79,7 @@ func newServer(cfg config) *server {
 	s := &server{
 		hub:            newHub(cfg),
 		auth:           newAuthStore(),
+		passkeys:       newPasskeyStore(defaultPasskeyPath()),
 		mux:            http.NewServeMux(),
 		eventsSem:      make(chan struct{}, maxEventSubs),
 		logStreamSem:   make(chan struct{}, maxLogStreams),
@@ -191,11 +193,17 @@ func (s *server) routes() {
 	m.HandleFunc("GET /api/sudo/status", s.handleSudoStatus)
 	m.HandleFunc("POST /api/sudo/unlock", s.handleSudoUnlock)
 	m.HandleFunc("POST /api/sudo/lock", s.handleSudoLock)
+	m.HandleFunc("POST /api/passkeys/login/begin", s.handlePasskeysLoginBegin)
+	m.HandleFunc("POST /api/passkeys/login/finish", s.handlePasskeysLoginFinish)
 
 	m.HandleFunc("GET /api/state", s.requireAuth(s.handleState))
 	m.HandleFunc("GET /api/events", s.requireAuth(s.handleEvents))
 	m.HandleFunc("GET /api/system/versions", s.requireAuth(s.handleSystemVersions))
 	m.HandleFunc("GET /api/secrets", s.requireAuth(s.handleSecretsList))
+	m.HandleFunc("GET /api/passkeys", s.requireAuth(s.handlePasskeysList))
+	m.HandleFunc("POST /api/passkeys/register/begin", s.requireAuth(s.handlePasskeysRegisterBegin))
+	m.HandleFunc("POST /api/passkeys/register/finish", s.requireAuth(s.handlePasskeysRegisterFinish))
+	m.HandleFunc("POST /api/passkeys/delete", s.requireAuth(s.handlePasskeysDelete))
 	m.HandleFunc("GET /api/logs/sources", s.requireAuth(s.handleLogsSources))
 	m.HandleFunc("GET /api/logs/stream", s.requireAuth(s.handleLogsStream))
 	m.HandleFunc("GET /api/terminal/ws", s.requireAuth(s.handleTerminalWS))
@@ -254,18 +262,28 @@ func (s *server) handleState(w http.ResponseWriter, r *http.Request) {
 	win, _ := validWindow(r.URL.Query().Get("window"))
 	bots := r.URL.Query().Get("bots") == "1" || r.URL.Query().Get("bots") == "true"
 
-	unlocked, exp := s.auth.peek(r)
+	authed, sessExp, sudoOK, sudoExp := s.auth.peekFull(r)
 	snap := s.hub.viewFor(tab, win, bots)
+	_, _, pkSupported := s.webAuthnContext(r)
 	res := struct {
 		stateDTO
-		SudoUnlocked  bool              `json:"sudoUnlocked"`
-		SudoExpiresAt *time.Time        `json:"sudoExpiresAt,omitempty"`
-		TailscaleUser *tailscaleUserDTO `json:"tailscaleUser,omitempty"`
+		SudoUnlocked     bool              `json:"sudoUnlocked"`
+		SudoExpiresAt    *time.Time        `json:"sudoExpiresAt,omitempty"`
+		SessionExpiresAt *time.Time        `json:"sessionExpiresAt,omitempty"`
+		PasskeyCount     int               `json:"passkeyCount"`
+		PasskeySupported bool              `json:"passkeySupported"`
+		TailscaleUser    *tailscaleUserDTO `json:"tailscaleUser,omitempty"`
 	}{
-		stateDTO:      snap,
-		SudoUnlocked:  snap.Meta.SudoMode == "free" || (snap.Meta.SudoMode == "asks" && unlocked),
-		SudoExpiresAt: optTime(exp),
-		TailscaleUser: tailscaleUser(r),
+		stateDTO:         snap,
+		SudoUnlocked:     snap.Meta.SudoMode == "free" || (snap.Meta.SudoMode == "asks" && sudoOK),
+		SudoExpiresAt:    optTime(sudoExp),
+		SessionExpiresAt: optTime(sessExp),
+		PasskeyCount:     s.passkeys.count(),
+		PasskeySupported: pkSupported,
+		TailscaleUser:    tailscaleUser(r),
+	}
+	if !authed {
+		res.SessionExpiresAt = nil
 	}
 	writeJSON(w, http.StatusOK, res)
 }

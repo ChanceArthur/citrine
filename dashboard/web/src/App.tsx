@@ -1,5 +1,5 @@
 import { ReactNode, Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ApiError, AuthRequiredError, apiGet, apiPost, setAuthLostHandler } from "./api";
+import { ApiError, AuthRequiredError, SudoRequiredError, apiGet, apiPost, setAuthLostHandler } from "./api";
 import { elapsedMs, initials, pct, spanSec } from "./format";
 import {
   AuthStatusDTO,
@@ -43,10 +43,11 @@ import {
   IconSparkles,
   IconSun,
   IconTerminal,
+  IconUnlock,
 } from "./components/Icons";
 import { CommandPalette } from "./components/CommandPalette";
 import { LoginView } from "./components/LoginView";
-import { ConfirmModal, HelpModal, InstallAppModal, SecretsModal } from "./components/Modal";
+import { ConfirmModal, HelpModal, InstallAppModal, PasskeysModal, SecretsModal, SudoModal } from "./components/Modal";
 import { TasksDrawer } from "./components/TasksDrawer";
 const TerminalDrawer = lazy(() =>
   import("./components/TerminalDrawer").then((m) => ({ default: m.TerminalDrawer })),
@@ -191,6 +192,8 @@ export function App() {
   const [authMode, setAuthMode] = useState<SudoMode>("unknown");
   const [sudoUnlocked, setSudoUnlocked] = useState(false);
   const [sudoExpiresAt, setSudoExpiresAt] = useState<string | null>(null);
+  const [sessionExpiresAt, setSessionExpiresAt] = useState<string | null>(null);
+  const [passkeysAvailable, setPasskeysAvailable] = useState(false);
   const [statusError, setStatusError] = useState("");
   const [loginNotice, setLoginNotice] = useState("");
   const [checkingStatus, setCheckingStatus] = useState(false);
@@ -224,39 +227,6 @@ export function App() {
     }
   }, []);
 
-  const handleLoggedOut = useCallback(
-    (notice: string, broadcast: boolean) => {
-      const wasAuthenticated = authStateRef.current === "authenticated";
-      authEpochRef.current += 1;
-      refreshInFlightRef.current = null;
-      setAuthState("unauthenticated");
-      setSudoUnlocked(false);
-      setSudoExpiresAt(null);
-      setLoginNotice(notice);
-      if (broadcast && wasAuthenticated) {
-        postChannel({ type: "logout" });
-      }
-    },
-    [postChannel],
-  );
-
-  const handleAuthenticated = useCallback(
-    (expiresAt: string | null, unlocked: boolean, broadcast: boolean) => {
-      authEpochRef.current += 1;
-      refreshInFlightRef.current = null;
-      setAuthMode((prev) => (prev === "unknown" ? "asks" : prev));
-      setSudoUnlocked(unlocked);
-      setSudoExpiresAt(expiresAt);
-      setStatusError("");
-      setLoginNotice("");
-      setAuthState("authenticated");
-      if (broadcast) {
-        postChannel({ type: "login" });
-      }
-    },
-    [postChannel],
-  );
-
   const refreshAuthStatus = useCallback(
     (silent = false): Promise<void> => {
       if (refreshInFlightRef.current) return refreshInFlightRef.current;
@@ -275,17 +245,20 @@ export function App() {
           const isAuthed = res.authenticated === true && mode !== "absent" && mode !== "unknown";
 
           setAuthMode(mode);
+          setPasskeysAvailable(Boolean(res.passkeysAvailable));
           setStatusError("");
 
           if (isAuthed) {
             setSudoUnlocked(Boolean(res.unlocked));
             setSudoExpiresAt(res.expiresAt ?? null);
+            setSessionExpiresAt(res.sessionExpiresAt ?? res.expiresAt ?? null);
             setLoginNotice("");
             setAuthState("authenticated");
           } else {
             const wasAuthed = authStateRef.current === "authenticated";
             setSudoUnlocked(false);
             setSudoExpiresAt(null);
+            setSessionExpiresAt(null);
             setAuthState("unauthenticated");
             if (wasAuthed) {
               setLoginNotice("Session expired. Sign in again.");
@@ -298,6 +271,8 @@ export function App() {
             setAuthMode("unknown");
             setSudoUnlocked(false);
             setSudoExpiresAt(null);
+            setSessionExpiresAt(null);
+            setPasskeysAvailable(false);
             setStatusError(
               e instanceof Error ? e.message : "Could not reach server to check authentication status.",
             );
@@ -313,6 +288,43 @@ export function App() {
 
       refreshInFlightRef.current = p;
       return p;
+    },
+    [postChannel],
+  );
+
+  const handleLoggedOut = useCallback(
+    (notice: string, broadcast: boolean) => {
+      const wasAuthenticated = authStateRef.current === "authenticated";
+      authEpochRef.current += 1;
+      refreshInFlightRef.current = null;
+      authStateRef.current = "unauthenticated";
+      setAuthState("unauthenticated");
+      setSudoUnlocked(false);
+      setSudoExpiresAt(null);
+      setSessionExpiresAt(null);
+      setLoginNotice(notice);
+      if (broadcast && wasAuthenticated) {
+        postChannel({ type: "logout" });
+      }
+      void refreshAuthStatus(true);
+    },
+    [postChannel, refreshAuthStatus],
+  );
+
+  const handleAuthenticated = useCallback(
+    (expiresAt: string | null, unlocked: boolean, nextSessionExpiresAt: string | null, broadcast: boolean) => {
+      authEpochRef.current += 1;
+      refreshInFlightRef.current = null;
+      setAuthMode((prev) => (prev === "unknown" ? "asks" : prev));
+      setSudoUnlocked(unlocked);
+      setSudoExpiresAt(expiresAt);
+      setSessionExpiresAt(nextSessionExpiresAt ?? expiresAt);
+      setStatusError("");
+      setLoginNotice("");
+      setAuthState("authenticated");
+      if (broadcast) {
+        postChannel({ type: "login" });
+      }
     },
     [postChannel],
   );
@@ -364,11 +376,15 @@ export function App() {
     setTheme((t) => (t === "dark" ? "light" : "dark"));
   }, []);
 
-  const syncFromState = useCallback((mode?: SudoMode, unlocked?: boolean, expiresAt?: string) => {
-    if (mode) setAuthMode(mode);
-    if (unlocked !== undefined) setSudoUnlocked(unlocked);
-    if (expiresAt !== undefined) setSudoExpiresAt(expiresAt || null);
-  }, []);
+  const syncFromState = useCallback(
+    (mode?: SudoMode, unlocked?: boolean, expiresAt?: string | null, nextSessionExpiresAt?: string | null) => {
+      if (mode) setAuthMode(mode);
+      if (unlocked !== undefined) setSudoUnlocked(unlocked);
+      if (expiresAt !== undefined) setSudoExpiresAt(expiresAt || null);
+      if (nextSessionExpiresAt !== undefined) setSessionExpiresAt(nextSessionExpiresAt || null);
+    },
+    [],
+  );
 
   if (authState === "loading") {
     return (
@@ -402,13 +418,14 @@ export function App() {
     return (
       <LoginView
         mode={authMode}
+        passkeysAvailable={passkeysAvailable}
         statusError={statusError}
         notice={loginNotice}
         checking={checkingStatus}
         theme={theme}
         onToggleTheme={toggleTheme}
         onRetry={() => void refreshAuthStatus()}
-        onAuthenticated={(exp, unlocked) => handleAuthenticated(exp, unlocked, true)}
+        onAuthenticated={(exp, unlocked, sessExp) => handleAuthenticated(exp, unlocked, sessExp, true)}
       />
     );
   }
@@ -418,9 +435,11 @@ export function App() {
       authMode={authMode}
       sudoUnlocked={sudoUnlocked}
       sudoExpiresAt={sudoExpiresAt}
+      sessionExpiresAt={sessionExpiresAt}
       theme={theme}
       onToggleTheme={toggleTheme}
       onRefreshAuth={() => void refreshAuthStatus(true)}
+      onBroadcastRefresh={() => postChannel({ type: "refresh" })}
       onLoggedOut={(notice) => handleLoggedOut(notice, true)}
       onSyncAuth={syncFromState}
     />
@@ -431,20 +450,29 @@ function DashboardApp({
   authMode,
   sudoUnlocked,
   sudoExpiresAt,
+  sessionExpiresAt,
   theme,
   onToggleTheme,
   onRefreshAuth,
+  onBroadcastRefresh,
   onLoggedOut,
   onSyncAuth,
 }: {
   authMode: SudoMode;
   sudoUnlocked: boolean;
   sudoExpiresAt: string | null;
+  sessionExpiresAt: string | null;
   theme: "dark" | "light";
   onToggleTheme: () => void;
   onRefreshAuth: () => void;
+  onBroadcastRefresh: () => void;
   onLoggedOut: (notice: string) => void;
-  onSyncAuth: (mode?: SudoMode, unlocked?: boolean, expiresAt?: string) => void;
+  onSyncAuth: (
+    mode?: SudoMode,
+    unlocked?: boolean,
+    expiresAt?: string | null,
+    sessionExpiresAt?: string | null,
+  ) => void;
 }) {
   const [tab, setTab] = useState<TabId>(initialTab);
   const [windowId, setWindowId] = useState<WindowId>("24h");
@@ -463,6 +491,9 @@ function DashboardApp({
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [tasksOpen, setTasksOpen] = useState(false);
   const [secretsOpen, setSecretsOpen] = useState(false);
+  const [passkeysOpen, setPasskeysOpen] = useState(false);
+  const [passkeyCount, setPasskeyCount] = useState(0);
+  const [sudoPrompt, setSudoPrompt] = useState<{ reason?: string; retry?: () => Promise<void> } | null>(null);
   const [installAppOpen, setInstallAppOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
   const [agyConfirmOpen, setAgyConfirmOpen] = useState(false);
@@ -574,7 +605,8 @@ function DashboardApp({
         if (!active) return;
         mergeIncomingState(res);
         setTasks(res.tasks ?? []);
-        onSyncAuth(res.meta?.sudoMode, res.sudoUnlocked, res.sudoExpiresAt);
+        onSyncAuth(res.meta?.sudoMode, res.sudoUnlocked, res.sudoExpiresAt ?? null, res.sessionExpiresAt ?? null);
+        if (typeof res.passkeyCount === "number") setPasskeyCount(res.passkeyCount);
         if (res.tailscaleUser) setTailscaleUser(res.tailscaleUser);
       } catch {
         return;
@@ -684,13 +716,13 @@ function DashboardApp({
   }, [tab, windowId, bots, notify, onRefreshAuth, mergeIncomingState]);
 
   useEffect(() => {
-    if (!sudoUnlocked || !sudoExpiresAt) return;
-    const expMs = new Date(sudoExpiresAt).getTime();
-    if (nowTick >= expMs && nowTick - lastExpiryCheckRef.current >= 5000) {
+    const sudoExpired = sudoUnlocked && sudoExpiresAt && nowTick >= new Date(sudoExpiresAt).getTime();
+    const sessExpired = sessionExpiresAt && nowTick >= new Date(sessionExpiresAt).getTime();
+    if ((sudoExpired || sessExpired) && nowTick - lastExpiryCheckRef.current >= 5000) {
       lastExpiryCheckRef.current = nowTick;
       onRefreshAuth();
     }
-  }, [nowTick, sudoUnlocked, sudoExpiresAt, onRefreshAuth]);
+  }, [nowTick, sudoUnlocked, sudoExpiresAt, sessionExpiresAt, onRefreshAuth]);
 
   const runAction = useCallback(
     (fn: () => Promise<void>) => {
@@ -699,6 +731,13 @@ function DashboardApp({
           await fn();
           onRefreshAuth();
         } catch (e) {
+          if (e instanceof SudoRequiredError) {
+            setSudoPrompt({
+              reason: "This action runs as root via sudo. Enter the server account password to continue.",
+              retry: fn,
+            });
+            return;
+          }
           if (e instanceof AuthRequiredError) {
             return;
           }
@@ -802,7 +841,7 @@ function DashboardApp({
       ) {
         return;
       }
-      if (paletteOpen || agyConfirmOpen || helpOpen || secretsOpen || installAppOpen) return;
+      if (paletteOpen || agyConfirmOpen || helpOpen || secretsOpen || passkeysOpen || sudoPrompt || installAppOpen) return;
 
       if (e.key === "?") {
         e.preventDefault();
@@ -840,6 +879,8 @@ function DashboardApp({
     agyConfirmOpen,
     helpOpen,
     secretsOpen,
+    passkeysOpen,
+    sudoPrompt,
     installAppOpen,
   ]);
 
@@ -847,13 +888,18 @@ function DashboardApp({
   const meta = state?.meta;
   const summary = state?.summary;
   const effectiveMode = meta?.sudoMode ?? authMode;
-  const canMutateSecrets = effectiveMode === "free" || sudoUnlocked;
 
   const sudoRemaining = useMemo(() => {
     if (!sudoUnlocked || !sudoExpiresAt) return "";
     const sec = Math.max(0, Math.round((new Date(sudoExpiresAt).getTime() - nowTick) / 1000));
     return sec > 0 ? spanSec(sec) : "";
   }, [sudoUnlocked, sudoExpiresAt, nowTick]);
+
+  const sessionRemaining = useMemo(() => {
+    if (!sessionExpiresAt) return "";
+    const sec = Math.max(0, Math.round((new Date(sessionExpiresAt).getTime() - nowTick) / 1000));
+    return sec > 0 ? spanSec(sec) : "";
+  }, [sessionExpiresAt, nowTick]);
 
   const clockStr = useMemo(() => {
     const d = new Date(nowTick);
@@ -1143,9 +1189,11 @@ function DashboardApp({
                 <div className="account-sub num">
                   {effectiveMode === "asks" && sudoRemaining
                     ? `Unlocked · ${sudoRemaining}`
-                    : meta?.uptimeSec
-                      ? `Up ${spanSec(meta.uptimeSec)}`
-                      : clockStr}
+                    : effectiveMode === "asks" && sessionRemaining
+                      ? `Passkey · ${sessionRemaining}`
+                      : meta?.uptimeSec
+                        ? `Up ${spanSec(meta.uptimeSec)}`
+                        : clockStr}
                 </div>
               </div>
             </div>
@@ -1169,6 +1217,22 @@ function DashboardApp({
               >
                 <IconHelp size={15} />
               </button>
+              {effectiveMode === "asks" && !sudoUnlocked && (
+                <button
+                  type="button"
+                  className="btn btn-icon btn-ghost"
+                  onClick={() =>
+                    setSudoPrompt({
+                      reason:
+                        "Actions that modify the host execute as root. Enter your server password to unlock sudo for 15 minutes.",
+                    })
+                  }
+                  title="Unlock sudo for root actions"
+                  aria-label="Unlock sudo for root actions"
+                >
+                  <IconUnlock size={15} />
+                </button>
+              )}
               {effectiveMode === "asks" && (
                 <button
                   type="button"
@@ -1327,7 +1391,10 @@ function DashboardApp({
           {tab === "system" && (
             <SystemTab
               data={state?.system}
+              canManagePasskeys={effectiveMode === "asks"}
+              passkeyCount={passkeyCount}
               onOpenSecrets={() => setSecretsOpen(true)}
+              onOpenPasskeys={() => setPasskeysOpen(true)}
               onRunAction={runAction}
             />
           )}
@@ -1363,6 +1430,8 @@ function DashboardApp({
         shieldEnabled={shieldEnabled}
         theme={theme}
         canSignOut={effectiveMode === "asks"}
+        canManagePasskeys={effectiveMode === "asks"}
+        canUnlockSudo={effectiveMode === "asks" && !sudoUnlocked}
         containers={paletteContainers}
         onClose={() => setPaletteOpen(false)}
         onNavigate={navigate}
@@ -1381,6 +1450,13 @@ function DashboardApp({
         onOpenAgy={triggerAgy}
         onOpenTasks={() => setTasksOpen(true)}
         onOpenSecrets={() => setSecretsOpen(true)}
+        onOpenPasskeys={() => setPasskeysOpen(true)}
+        onUnlockSudo={() =>
+          setSudoPrompt({
+            reason:
+              "Actions that modify the host execute as root. Enter your server password to unlock sudo for 15 minutes.",
+          })
+        }
         onOpenInstallApp={() => setInstallAppOpen(true)}
         onRefresh={handleRefresh}
         onToggleTheme={onToggleTheme}
@@ -1412,10 +1488,20 @@ function DashboardApp({
 
       {secretsOpen && (
         <SecretsModal
-          authenticated={canMutateSecrets}
+          authenticated
           onRequireAuth={() => onLoggedOut("Session expired. Sign in again.")}
           onRunAction={runAction}
           onClose={() => setSecretsOpen(false)}
+        />
+      )}
+
+      {passkeysOpen && (
+        <PasskeysModal
+          sudoUnlocked={effectiveMode === "free" || sudoUnlocked}
+          onRunAction={runAction}
+          onCountChange={setPasskeyCount}
+          onNotify={notify}
+          onClose={() => setPasskeysOpen(false)}
         />
       )}
 
@@ -1439,6 +1525,24 @@ function DashboardApp({
       )}
 
       {helpOpen && <HelpModal shieldEnabled={shieldEnabled} onClose={() => setHelpOpen(false)} />}
+
+      {sudoPrompt && (
+        <SudoModal
+          reason={sudoPrompt.reason}
+          onClose={() => setSudoPrompt(null)}
+          onUnlocked={(expiresAt, nextSessExp) => {
+            const retry = sudoPrompt.retry;
+            setSudoPrompt(null);
+            onSyncAuth("asks", true, expiresAt ?? null, nextSessExp ?? null);
+            onBroadcastRefresh();
+            if (retry) {
+              runAction(retry);
+            } else {
+              notify("ok", "Sudo unlocked for 15 minutes");
+            }
+          }}
+        />
+      )}
 
       {toasts.length > 0 && (
         <div className="toasts" aria-live="polite">

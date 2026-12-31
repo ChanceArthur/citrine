@@ -1,8 +1,28 @@
 import { FormEvent, ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, AuthRequiredError, apiGet, apiPost } from "../api";
-import { AppPreviewDTO, SecretGroupDTO } from "../types";
-import { IconAlertTriangle, IconCheckCircle, IconClose, IconEye, IconEyeOff, IconKey } from "./Icons";
-import { Badge, CopyCode, LoadingState, ProgressBar, SearchInput } from "./Widgets";
+import { ago } from "../format";
+import { AppPreviewDTO, Level, PasskeyDTO, SecretGroupDTO } from "../types";
+import {
+  CreationOptionsJSON,
+  createPasskeyCredential,
+  formatPasskeyError,
+  isWebAuthnSupported,
+  suggestPasskeyName,
+} from "../webauthn";
+import {
+  IconAlertTriangle,
+  IconCheckCircle,
+  IconClose,
+  IconEye,
+  IconEyeOff,
+  IconKey,
+  IconPasskey,
+  IconPlus,
+  IconTrash,
+} from "./Icons";
+import { Badge, CopyCode, LoadingState, ProgressBar, SearchInput, Spinner } from "./Widgets";
+
+const modalStack: symbol[] = [];
 
 export function ModalFrame({
   title,
@@ -22,11 +42,19 @@ export function ModalFrame({
   children: ReactNode;
 }) {
   useEffect(() => {
+    const id = Symbol("modal");
+    modalStack.push(id);
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+      if (e.key === "Escape" && modalStack[modalStack.length - 1] === id) {
+        onClose();
+      }
     };
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    return () => {
+      const idx = modalStack.lastIndexOf(id);
+      if (idx >= 0) modalStack.splice(idx, 1);
+      window.removeEventListener("keydown", onKey);
+    };
   }, [onClose]);
 
   return (
@@ -172,7 +200,7 @@ export function SudoModal({
   onClose,
 }: {
   reason?: string;
-  onUnlocked: (expiresAt?: string) => void;
+  onUnlocked: (expiresAt?: string, sessionExpiresAt?: string) => void;
   onClose: () => void;
 }) {
   const [pw, setPw] = useState("");
@@ -196,11 +224,13 @@ export function SudoModal({
     setErr("");
     setReveal(false);
     try {
-      const res = await apiPost<{ unlocked: boolean; authenticated?: boolean; expiresAt?: string }>(
-        "/api/sudo/unlock",
-        { password },
-      );
-      onUnlocked(res.expiresAt);
+      const res = await apiPost<{
+        unlocked: boolean;
+        authenticated?: boolean;
+        expiresAt?: string;
+        sessionExpiresAt?: string;
+      }>("/api/sudo/unlock", { password });
+      onUnlocked(res.expiresAt, res.sessionExpiresAt ?? res.expiresAt);
     } catch (error) {
       if (
         error instanceof ApiError &&
@@ -998,6 +1028,248 @@ export function VersionsModal({
           ))}
         </div>
       )}
+    </ModalFrame>
+  );
+}
+
+export function PasskeysModal({
+  sudoUnlocked,
+  onRunAction,
+  onCountChange,
+  onNotify,
+  onClose,
+}: {
+  sudoUnlocked: boolean;
+  onRunAction: (fn: () => Promise<void>) => void;
+  onCountChange: (count: number) => void;
+  onNotify: (level: Level, text: string) => void;
+  onClose: () => void;
+}) {
+  const [passkeys, setPasskeys] = useState<PasskeyDTO[] | null>(null);
+  const [supported, setSupported] = useState(true);
+  const [rpId, setRpId] = useState("");
+  const [name, setName] = useState(() => suggestPasskeyName());
+  const [err, setErr] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [confirmRemove, setConfirmRemove] = useState<PasskeyDTO | null>(null);
+
+  const browserSupported = isWebAuthnSupported();
+
+  useEffect(() => {
+    let active = true;
+    void (async () => {
+      setErr("");
+      try {
+        const res = await apiGet<{ supported: boolean; rpId: string; passkeys: PasskeyDTO[] }>(
+          "/api/passkeys",
+        );
+        if (!active) return;
+        const list = res.passkeys ?? [];
+        setPasskeys(list);
+        setSupported(Boolean(res.supported) && browserSupported);
+        setRpId(res.rpId || "");
+        onCountChange(list.length);
+      } catch (e) {
+        if (!active || e instanceof AuthRequiredError) return;
+        setErr(e instanceof Error ? e.message : "Failed to load passkeys");
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [browserSupported, onCountChange]);
+
+  const registerPasskey = (e: FormEvent) => {
+    e.preventDefault();
+    if (!supported || busy) return;
+    const label = name.trim() || suggestPasskeyName();
+    setErr("");
+    setBusy(true);
+    onRunAction(async () => {
+      setBusy(true);
+      setErr("");
+      try {
+        const begin = await apiPost<{ challengeId: string; options: CreationOptionsJSON }>(
+          "/api/passkeys/register/begin",
+          {},
+        );
+        let credential: Record<string, unknown>;
+        try {
+          credential = await createPasskeyCredential(begin.options);
+        } catch (webErr) {
+          setErr(formatPasskeyError(webErr, "Passkey enrollment failed"));
+          return;
+        }
+        const done = await apiPost<{ passkey: PasskeyDTO }>("/api/passkeys/register/finish", {
+          challengeId: begin.challengeId,
+          name: label,
+          credential,
+        });
+        setPasskeys((prev) => {
+          const next = [...(prev ?? []), done.passkey];
+          onCountChange(next.length);
+          return next;
+        });
+        setName(suggestPasskeyName());
+        onNotify("ok", `Passkey "${done.passkey.name}" added`);
+      } catch (error) {
+        if (error instanceof AuthRequiredError) {
+          throw error;
+        }
+        setErr(error instanceof Error ? error.message : "Couldn't add passkey");
+      } finally {
+        setBusy(false);
+      }
+    });
+  };
+
+  if (confirmRemove) {
+    return (
+      <ConfirmModal
+        title={`Remove "${confirmRemove.name}"?`}
+        body="This passkey will no longer sign in to this Citrine host. Your server account password always remains available."
+        confirmLabel="Remove passkey"
+        danger
+        busy={busy}
+        onClose={() => {
+          if (!busy) setConfirmRemove(null);
+        }}
+        onConfirm={() => {
+          if (busy) return;
+          const target = confirmRemove;
+          setConfirmRemove(null);
+          setErr("");
+          setBusy(true);
+          onRunAction(async () => {
+            setBusy(true);
+            try {
+              await apiPost("/api/passkeys/delete", { id: target.id });
+              setPasskeys((prev) => {
+                const next = (prev ?? []).filter((p) => p.id !== target.id);
+                onCountChange(next.length);
+                return next;
+              });
+              onNotify("ok", `Passkey "${target.name}" removed`);
+            } catch (error) {
+              if (error instanceof AuthRequiredError) {
+                throw error;
+              }
+              setErr(error instanceof Error ? error.message : "Couldn't remove passkey");
+            } finally {
+              setBusy(false);
+            }
+          });
+        }}
+      />
+    );
+  }
+
+  return (
+    <ModalFrame
+      title="Passkeys"
+      subtitle="Biometric and hardware key sign-in for this dashboard — root actions still confirm your sudo password"
+      wide
+      onClose={() => {
+        if (!busy) onClose();
+      }}
+      footer={
+        <button type="button" className="btn btn-primary" onClick={onClose} disabled={busy}>
+          Done
+        </button>
+      }
+    >
+      {!supported && (
+        <div className="notice-box info">
+          <IconAlertTriangle size={16} className="notice-icon" />
+          <div>
+            Passkey enrollment requires opening this dashboard over your Tailscale HTTPS URL (
+            <code>https://…ts.net</code>) or <code>localhost</code> in a WebAuthn-capable browser — raw IP addresses are not supported by WebAuthn.
+          </div>
+        </div>
+      )}
+
+      {supported && (
+        <form onSubmit={registerPasskey} className="passkey-add-form">
+          <div className="field" style={{ flex: 1, minWidth: 180 }}>
+            <label className="field-label" htmlFor="passkey-name">
+              Add a passkey{rpId ? ` for ${rpId}` : ""}
+            </label>
+            <input
+              id="passkey-name"
+              className="input"
+              placeholder="e.g. MacBook Pro or YubiKey"
+              maxLength={64}
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              disabled={busy}
+            />
+          </div>
+          <button type="submit" className="btn btn-primary" disabled={busy}>
+            {busy ? <Spinner size={14} /> : <IconPlus size={14} />}
+            <span>{busy ? "Waiting for authenticator…" : "Add passkey"}</span>
+          </button>
+        </form>
+      )}
+
+      {!sudoUnlocked && (
+        <span className="field-help">
+          Adding or removing a passkey will ask for your server account password once to unlock sudo.
+        </span>
+      )}
+
+      {err && (
+        <div className="notice-box bad" role="alert">
+          <IconAlertTriangle size={16} className="notice-icon" />
+          <div>{err}</div>
+        </div>
+      )}
+
+      {!passkeys && !err && <LoadingState label="Loading registered passkeys…" />}
+
+      {passkeys && passkeys.length === 0 && (
+        <div className="empty-inline">
+          No passkeys registered yet. Add one above to unlock the dashboard with Touch ID, Face ID, or a security key.
+        </div>
+      )}
+
+      {passkeys && passkeys.length > 0 && (
+        <div className="secret-group">
+          <div className="secret-group-note">
+            Registered passkeys ({passkeys.length}) · Stored in <code>~/.config/citrine/passkeys.json</code>
+          </div>
+          {passkeys.map((pk) => (
+            <div key={pk.id} className="secret-row">
+              <div className="passkey-main">
+                <div className="secret-key-cell">
+                  <IconPasskey size={15} className={pk.currentOrigin ? "accent" : "dim"} />
+                  <span className="cell-main">{pk.name}</span>
+                  {pk.backedUp && <Badge level="ok">Synced</Badge>}
+                  {!pk.currentOrigin && <Badge level="warn">Other host</Badge>}
+                </div>
+                <div className="passkey-sub">
+                  <span className="mono">{pk.rpId}</span>
+                  <span>·</span>
+                  <span>Added {ago(pk.createdAt)}</span>
+                  <span>·</span>
+                  <span>{pk.lastUsedAt ? `Used ${ago(pk.lastUsedAt)}` : "Never used"}</span>
+                </div>
+              </div>
+              <button
+                type="button"
+                className="btn btn-sm btn-danger"
+                disabled={busy}
+                onClick={() => setConfirmRemove(pk)}
+              >
+                <IconTrash size={13} /> Remove
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+
+      <span className="field-help">
+        Your server account password always remains available for sign-in, recovery, and privileged root operations.
+      </span>
     </ModalFrame>
   );
 }

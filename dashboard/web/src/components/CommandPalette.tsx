@@ -13,6 +13,7 @@ import {
   IconLock,
   IconMoon,
   IconOverview,
+  IconPasskey,
   IconPlus,
   IconRefresh,
   IconScrollText,
@@ -22,6 +23,7 @@ import {
   IconSparkles,
   IconSun,
   IconTerminal,
+  IconUnlock,
 } from "./Icons";
 
 export interface PaletteCommand {
@@ -40,6 +42,8 @@ export function CommandPalette({
   shieldEnabled,
   theme,
   canSignOut,
+  canManagePasskeys,
+  canUnlockSudo,
   containers,
   onClose,
   onNavigate,
@@ -50,6 +54,8 @@ export function CommandPalette({
   onOpenAgy,
   onOpenTasks,
   onOpenSecrets,
+  onOpenPasskeys,
+  onUnlockSudo,
   onOpenInstallApp,
   onRefresh,
   onToggleTheme,
@@ -60,6 +66,8 @@ export function CommandPalette({
   shieldEnabled: boolean;
   theme: "dark" | "light";
   canSignOut: boolean;
+  canManagePasskeys: boolean;
+  canUnlockSudo: boolean;
   containers: NavSummaryContainerDTO[];
   onClose: () => void;
   onNavigate: (tab: TabId) => void;
@@ -70,6 +78,8 @@ export function CommandPalette({
   onOpenAgy: () => void;
   onOpenTasks: () => void;
   onOpenSecrets: () => void;
+  onOpenPasskeys: () => void;
+  onUnlockSudo: () => void;
   onOpenInstallApp: () => void;
   onRefresh: () => void;
   onToggleTheme: () => void;
@@ -268,6 +278,30 @@ export function CommandPalette({
       },
     ];
 
+    if (canManagePasskeys) {
+      actions.push({
+        id: "act-passkeys",
+        group: "Tools & Actions",
+        label: "Manage Passkeys",
+        subtitle: "Add or remove biometric and hardware passkeys for dashboard sign-in",
+        keywords: "passkey webauthn touch id face id biometric fido security key",
+        icon: <IconPasskey size={16} />,
+        run: onOpenPasskeys,
+      });
+    }
+
+    if (canUnlockSudo) {
+      actions.push({
+        id: "act-unlock-sudo",
+        group: "Session",
+        label: "Unlock Sudo",
+        subtitle: "Enter the server account password to enable privileged root actions",
+        keywords: "sudo root password elevate unlock admin",
+        icon: <IconUnlock size={16} />,
+        run: onUnlockSudo,
+      });
+    }
+
     if (canSignOut) {
       actions.push({
         id: "act-signout",
@@ -318,6 +352,8 @@ export function CommandPalette({
     shieldEnabled,
     theme,
     canSignOut,
+    canManagePasskeys,
+    canUnlockSudo,
     containers,
     onNavigate,
     onInspectContainer,
@@ -327,6 +363,8 @@ export function CommandPalette({
     onOpenAgy,
     onOpenTasks,
     onOpenSecrets,
+    onOpenPasskeys,
+    onUnlockSudo,
     onOpenInstallApp,
     onRefresh,
     onToggleTheme,

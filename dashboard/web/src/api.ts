@@ -35,6 +35,12 @@ export function setAuthLostHandler(handler: AuthLostHandler | null) {
   authLostHandler = handler;
 }
 
+const AUTH_ENDPOINTS = new Set([
+  "/api/sudo/unlock",
+  "/api/passkeys/login/begin",
+  "/api/passkeys/login/finish",
+]);
+
 async function parseResp<T>(path: string, resp: Response): Promise<T> {
   const text = await resp.text();
   let data: Record<string, unknown> = {};
@@ -50,16 +56,14 @@ async function parseResp<T>(path: string, resp: Response): Promise<T> {
     const message =
       typeof data.error === "string" && data.error ? data.error : `HTTP ${resp.status}`;
 
-    if (
-      resp.status === 401 &&
-      (code === "auth_required" || code === "sudo_required" || path !== "/api/sudo/unlock")
-    ) {
-      const effectiveCode = code ?? "auth_required";
-      authLostHandler?.(effectiveCode);
-      if (effectiveCode === "sudo_required") {
+    if (resp.status === 401) {
+      if (code === "sudo_required") {
         throw new SudoRequiredError();
       }
-      throw new AuthRequiredError(message, effectiveCode);
+      if (code === "auth_required" || !AUTH_ENDPOINTS.has(path)) {
+        authLostHandler?.("auth_required");
+        throw new AuthRequiredError(message, "auth_required");
+      }
     }
 
     const retryHeader = resp.headers.get("Retry-After");

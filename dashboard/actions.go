@@ -65,7 +65,7 @@ func (s *server) launchAction(w http.ResponseWriter, r *http.Request, sp spec) {
 		}
 		tok = s.auth.token(r)
 	}
-	t, err := s.hub.startTask(sp, pw, func() { s.auth.invalidateToken(tok) })
+	t, err := s.hub.startTask(sp, pw, func() { s.auth.clearSudoOrInvalidate(tok) })
 	if err != nil {
 		clear(pw)
 		writeError(w, http.StatusConflict, err.Error())
@@ -84,10 +84,20 @@ func (s *server) handleSudoStatus(w http.ResponseWriter, r *http.Request) {
 	case sudoUnknown:
 		writeJSON(w, http.StatusOK, map[string]any{"mode": "unknown", "unlocked": false, "authenticated": false})
 	default:
-		unlocked, exp := s.auth.peek(r)
-		res := map[string]any{"mode": "asks", "unlocked": unlocked, "authenticated": unlocked}
-		if unlocked {
-			res["expiresAt"] = exp
+		authed, sessExp, sudoOK, sudoExp := s.auth.peekFull(r)
+		rpID, _, pkSupported := s.webAuthnContext(r)
+		res := map[string]any{
+			"mode":              "asks",
+			"unlocked":          sudoOK,
+			"authenticated":     authed,
+			"passkeySupported":  pkSupported,
+			"passkeysAvailable": pkSupported && s.passkeys.hasForRPID(rpID),
+		}
+		if sudoOK {
+			res["expiresAt"] = sudoExp
+		}
+		if authed {
+			res["sessionExpiresAt"] = sessExp
 		}
 		writeJSON(w, http.StatusOK, res)
 	}
@@ -119,7 +129,7 @@ func (s *server) handleSudoUnlock(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "password too long")
 		return
 	}
-	exp, err := s.auth.unlock(w, r, pw)
+	sudoExp, sessExp, err := s.auth.unlock(w, r, pw)
 	if err != nil {
 		var rle rateLimitError
 		if errors.As(err, &rle) {
@@ -130,7 +140,12 @@ func (s *server) handleSudoUnlock(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, errText(err))
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"unlocked": true, "authenticated": true, "expiresAt": exp})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"unlocked":         true,
+		"authenticated":    true,
+		"expiresAt":        sudoExp,
+		"sessionExpiresAt": sessExp,
+	})
 }
 
 func (s *server) handleSudoLock(w http.ResponseWriter, r *http.Request) {

@@ -19,6 +19,20 @@ export interface AuthStatusDTO {
   unlocked: boolean;
   authenticated: boolean;
   expiresAt?: string;
+  sessionExpiresAt?: string;
+  passkeysAvailable?: boolean;
+  passkeySupported?: boolean;
+}
+
+export interface PasskeyDTO {
+  id: string;
+  name: string;
+  rpId: string;
+  createdAt: string;
+  lastUsedAt?: string;
+  backedUp: boolean;
+  transports?: string[];
+  currentOrigin: boolean;
 }
 
 export interface AppPreviewDTO {
@@ -524,6 +538,9 @@ export interface StateDTO {
   tasks: TaskDTO[];
   sudoUnlocked?: boolean;
   sudoExpiresAt?: string;
+  sessionExpiresAt?: string;
+  passkeyCount?: number;
+  passkeySupported?: boolean;
   tailscaleUser?: TailscaleUser;
 }
 

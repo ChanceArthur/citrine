@@ -43,11 +43,14 @@ func (e rateLimitError) retryAfterSeconds() int {
 }
 
 type sudoEntry struct {
-	password  []byte
-	createdAt time.Time
-	expiresAt time.Time
-	ctx       context.Context
-	cancel    context.CancelFunc
+	password      []byte
+	viaPasskey    bool
+	createdAt     time.Time
+	expiresAt     time.Time
+	sudoCreatedAt time.Time
+	sudoExpiresAt time.Time
+	ctx           context.Context
+	cancel        context.CancelFunc
 }
 
 type authStore struct {
@@ -70,9 +73,15 @@ func newAuthStore() *authStore {
 	}
 }
 
-func (a *authStore) evictLocked(tok string, e *sudoEntry) {
+func (a *authStore) clearSudoLocked(e *sudoEntry) {
 	clear(e.password)
 	e.password = nil
+	e.sudoCreatedAt = time.Time{}
+	e.sudoExpiresAt = time.Time{}
+}
+
+func (a *authStore) evictLocked(tok string, e *sudoEntry) {
+	a.clearSudoLocked(e)
 	if e.cancel != nil {
 		e.cancel()
 	}
@@ -81,6 +90,9 @@ func (a *authStore) evictLocked(tok string, e *sudoEntry) {
 
 func (a *authStore) sweepLocked(now time.Time) {
 	for tok, e := range a.entries {
+		if len(e.password) > 0 && (now.After(e.sudoExpiresAt) || now.Sub(e.sudoCreatedAt) > sudoMaxTTL) {
+			a.clearSudoLocked(e)
+		}
 		if now.After(e.expiresAt) || now.Sub(e.createdAt) > sudoMaxTTL {
 			a.evictLocked(tok, e)
 		}
@@ -123,6 +135,14 @@ func (a *authStore) token(r *http.Request) string {
 	return c.Value
 }
 
+func slideTTL(now, created time.Time) time.Time {
+	exp := now.Add(sudoIdleTTL)
+	if hard := created.Add(sudoMaxTTL); exp.After(hard) {
+		exp = hard
+	}
+	return exp
+}
+
 func (a *authStore) session(r *http.Request, slide bool) (context.Context, bool, time.Time) {
 	tok := a.token(r)
 	if tok == "" {
@@ -137,11 +157,10 @@ func (a *authStore) session(r *http.Request, slide bool) (context.Context, bool,
 		return nil, false, time.Time{}
 	}
 	if slide {
-		exp := now.Add(sudoIdleTTL)
-		if hard := e.createdAt.Add(sudoMaxTTL); exp.After(hard) {
-			exp = hard
+		e.expiresAt = slideTTL(now, e.createdAt)
+		if len(e.password) > 0 {
+			e.sudoExpiresAt = slideTTL(now, e.sudoCreatedAt)
 		}
-		e.expiresAt = exp
 	}
 	return e.ctx, true, e.expiresAt
 }
@@ -156,28 +175,54 @@ func (a *authStore) getPassword(r *http.Request) ([]byte, bool, time.Time) {
 	now := a.now()
 	a.sweepLocked(now)
 	e, ok := a.entries[tok]
-	if !ok {
+	if !ok || len(e.password) == 0 {
 		return nil, false, time.Time{}
 	}
-	exp := now.Add(sudoIdleTTL)
-	if hard := e.createdAt.Add(sudoMaxTTL); exp.After(hard) {
-		exp = hard
-	}
-	e.expiresAt = exp
-	return bytes.Clone(e.password), true, e.expiresAt
+	e.expiresAt = slideTTL(now, e.createdAt)
+	e.sudoExpiresAt = slideTTL(now, e.sudoCreatedAt)
+	return bytes.Clone(e.password), true, e.sudoExpiresAt
 }
 
-func (a *authStore) peek(r *http.Request) (bool, time.Time) {
-	_, ok, exp := a.session(r, false)
-	return ok, exp
-}
-
-func (a *authStore) unlock(w http.ResponseWriter, r *http.Request, password []byte) (time.Time, error) {
-	if len(password) == 0 || len(password) > maxPasswordBytes || bytes.IndexAny(password, "\r\n\x00") >= 0 {
-		return time.Time{}, errors.New("enter a valid password")
+func (a *authStore) hasSudo(r *http.Request) bool {
+	tok := a.token(r)
+	if tok == "" {
+		return false
 	}
-
 	a.mu.Lock()
+	defer a.mu.Unlock()
+	now := a.now()
+	a.sweepLocked(now)
+	e, ok := a.entries[tok]
+	if !ok || len(e.password) == 0 {
+		return false
+	}
+	e.expiresAt = slideTTL(now, e.createdAt)
+	e.sudoExpiresAt = slideTTL(now, e.sudoCreatedAt)
+	return true
+}
+
+func (a *authStore) peekFull(r *http.Request) (authed bool, sessExp time.Time, sudoOK bool, sudoExp time.Time) {
+	tok := a.token(r)
+	if tok == "" {
+		return false, time.Time{}, false, time.Time{}
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	now := a.now()
+	a.sweepLocked(now)
+	e, ok := a.entries[tok]
+	if !ok {
+		return false, time.Time{}, false, time.Time{}
+	}
+	if len(e.password) > 0 {
+		return true, e.expiresAt, true, e.sudoExpiresAt
+	}
+	return true, e.expiresAt, false, time.Time{}
+}
+
+func (a *authStore) checkBackoff() error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
 	now := a.now()
 	if !a.lastFail.IsZero() && now.Sub(a.lastFail) > authFailWindow {
 		a.fails = 0
@@ -185,55 +230,28 @@ func (a *authStore) unlock(w http.ResponseWriter, r *http.Request, password []by
 		a.lastFail = time.Time{}
 	}
 	if now.Before(a.blockedUntil) {
-		wait := a.blockedUntil.Sub(now)
-		a.mu.Unlock()
-		return time.Time{}, rateLimitError{retryAfter: wait}
+		return rateLimitError{retryAfter: a.blockedUntil.Sub(now)}
 	}
-	a.mu.Unlock()
+	return nil
+}
 
-	select {
-	case a.verifySem <- struct{}{}:
-		defer func() { <-a.verifySem }()
-	default:
-		return time.Time{}, rateLimitError{retryAfter: time.Second}
-	}
-
-	if err := a.verify(password); err != nil {
-		a.mu.Lock()
-		now = a.now()
-		if !a.lastFail.IsZero() && now.Sub(a.lastFail) > authFailWindow {
-			a.fails = 0
-		}
-		a.fails++
-		a.lastFail = now
-		if a.fails >= 3 {
-			shift := min(a.fails-2, 10)
-			delay := min(time.Second<<shift, maxAuthBackoff)
-			a.blockedUntil = now.Add(delay)
-		}
-		a.mu.Unlock()
-		return time.Time{}, err
-	}
-
-	var raw [32]byte
-	if _, err := rand.Read(raw[:]); err != nil {
-		return time.Time{}, err
-	}
-	tok := hex.EncodeToString(raw[:])
-	now = a.now()
-	exp := now.Add(sudoIdleTTL)
-	sctx, scancel := context.WithCancel(context.Background())
-
+func (a *authStore) recordFailure() {
 	a.mu.Lock()
-	a.fails = 0
-	a.blockedUntil = time.Time{}
-	a.lastFail = time.Time{}
-	if old := a.token(r); old != "" {
-		if e, ok := a.entries[old]; ok {
-			a.evictLocked(old, e)
-		}
+	defer a.mu.Unlock()
+	now := a.now()
+	if !a.lastFail.IsZero() && now.Sub(a.lastFail) > authFailWindow {
+		a.fails = 0
 	}
-	a.sweepLocked(now)
+	a.fails++
+	a.lastFail = now
+	if a.fails >= 3 {
+		shift := min(a.fails-2, 10)
+		delay := min(time.Second<<shift, maxAuthBackoff)
+		a.blockedUntil = now.Add(delay)
+	}
+}
+
+func (a *authStore) evictOverflowLocked() {
 	for len(a.entries) >= maxAuthEntries {
 		var oldestTok string
 		var oldest *sudoEntry
@@ -247,15 +265,9 @@ func (a *authStore) unlock(w http.ResponseWriter, r *http.Request, password []by
 		}
 		a.evictLocked(oldestTok, oldest)
 	}
-	a.entries[tok] = &sudoEntry{
-		password:  bytes.Clone(password),
-		createdAt: now,
-		expiresAt: exp,
-		ctx:       sctx,
-		cancel:    scancel,
-	}
-	a.mu.Unlock()
+}
 
+func (a *authStore) setSessionCookie(w http.ResponseWriter, r *http.Request, tok string) {
 	http.SetCookie(w, &http.Cookie{
 		Name:     sessionCookie,
 		Value:    tok,
@@ -265,7 +277,126 @@ func (a *authStore) unlock(w http.ResponseWriter, r *http.Request, password []by
 		Secure:   isSecureRequest(r),
 		MaxAge:   int(sudoMaxTTL.Seconds()),
 	})
+}
+
+func (a *authStore) unlock(w http.ResponseWriter, r *http.Request, password []byte) (time.Time, time.Time, error) {
+	if len(password) == 0 || len(password) > maxPasswordBytes || bytes.IndexAny(password, "\r\n\x00") >= 0 {
+		return time.Time{}, time.Time{}, errors.New("enter a valid password")
+	}
+	if err := a.checkBackoff(); err != nil {
+		return time.Time{}, time.Time{}, err
+	}
+
+	select {
+	case a.verifySem <- struct{}{}:
+		defer func() { <-a.verifySem }()
+	default:
+		return time.Time{}, time.Time{}, rateLimitError{retryAfter: time.Second}
+	}
+
+	if err := a.verify(password); err != nil {
+		a.recordFailure()
+		return time.Time{}, time.Time{}, err
+	}
+
+	var raw [32]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return time.Time{}, time.Time{}, err
+	}
+	tok := hex.EncodeToString(raw[:])
+	now := a.now()
+	exp := now.Add(sudoIdleTTL)
+
+	a.mu.Lock()
+	a.fails = 0
+	a.blockedUntil = time.Time{}
+	a.lastFail = time.Time{}
+	a.sweepLocked(now)
+
+	old := a.token(r)
+	if old != "" {
+		if existing, ok := a.entries[old]; ok {
+			// Preserve active streams across step-up elevation while rotating the cookie token.
+			delete(a.entries, old)
+			a.clearSudoLocked(existing)
+			existing.password = bytes.Clone(password)
+			existing.createdAt = now
+			existing.expiresAt = exp
+			existing.sudoCreatedAt = now
+			existing.sudoExpiresAt = exp
+			a.entries[tok] = existing
+			a.mu.Unlock()
+			a.setSessionCookie(w, r, tok)
+			return exp, exp, nil
+		}
+	}
+
+	a.evictOverflowLocked()
+	sctx, scancel := context.WithCancel(context.Background())
+	a.entries[tok] = &sudoEntry{
+		password:      bytes.Clone(password),
+		createdAt:     now,
+		expiresAt:     exp,
+		sudoCreatedAt: now,
+		sudoExpiresAt: exp,
+		ctx:           sctx,
+		cancel:        scancel,
+	}
+	a.mu.Unlock()
+
+	a.setSessionCookie(w, r, tok)
+	return exp, exp, nil
+}
+
+func (a *authStore) unlockPasskey(w http.ResponseWriter, r *http.Request) (time.Time, error) {
+	var raw [32]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return time.Time{}, err
+	}
+	tok := hex.EncodeToString(raw[:])
+	now := a.now()
+	exp := now.Add(sudoIdleTTL)
+	sctx, scancel := context.WithCancel(context.Background())
+
+	a.mu.Lock()
+	a.fails = 0
+	a.blockedUntil = time.Time{}
+	a.lastFail = time.Time{}
+	if old := a.token(r); old != "" {
+		if e, ok := a.entries[old]; ok {
+			a.evictLocked(old, e)
+		}
+	}
+	a.sweepLocked(now)
+	a.evictOverflowLocked()
+	a.entries[tok] = &sudoEntry{
+		viaPasskey: true,
+		createdAt:  now,
+		expiresAt:  exp,
+		ctx:        sctx,
+		cancel:     scancel,
+	}
+	a.mu.Unlock()
+
+	a.setSessionCookie(w, r, tok)
 	return exp, nil
+}
+
+func (a *authStore) clearSudoOrInvalidate(tok string) {
+	if tok == "" {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	e, ok := a.entries[tok]
+	if !ok {
+		return
+	}
+	if e.viaPasskey {
+		a.clearSudoLocked(e)
+		return
+	}
+	a.evictLocked(tok, e)
 }
 
 func (a *authStore) lock(w http.ResponseWriter, r *http.Request) {

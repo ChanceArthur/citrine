@@ -4,6 +4,7 @@ import { SystemDTO } from "../types";
 import { ago, clock, spanSec, until } from "../format";
 import {
   IconKey,
+  IconPasskey,
   IconPower,
   IconRefresh,
   IconRotate,
@@ -31,11 +32,17 @@ type SysConfirm = {
 
 export function SystemTab({
   data,
+  canManagePasskeys,
+  passkeyCount,
   onOpenSecrets,
+  onOpenPasskeys,
   onRunAction,
 }: {
   data?: SystemDTO;
+  canManagePasskeys: boolean;
+  passkeyCount: number;
   onOpenSecrets: () => void;
+  onOpenPasskeys: () => void;
   onRunAction: (fn: () => Promise<void>) => void;
 }) {
   const [confirm, setConfirm] = useState<SysConfirm | null>(null);
@@ -218,6 +225,27 @@ export function SystemTab({
                 <IconKey size={14} /> Manage secrets
               </button>
             </div>
+
+            {canManagePasskeys && (
+              <div className="maintenance-action-item">
+                <div>
+                  <div className="cell-main">
+                    Passkeys
+                    {passkeyCount > 0 && (
+                      <Badge level="ok" className="ml-6">
+                        {passkeyCount} registered
+                      </Badge>
+                    )}
+                  </div>
+                  <div className="field-help">
+                    Sign in with Touch ID, Face ID, or a security key. Root actions still ask for your server password.
+                  </div>
+                </div>
+                <button type="button" className="btn btn-sm" onClick={onOpenPasskeys}>
+                  <IconPasskey size={14} /> Manage passkeys
+                </button>
+              </div>
+            )}
 
             <div className="maintenance-action-item">
               <div>
