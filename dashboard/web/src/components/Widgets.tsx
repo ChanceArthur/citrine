@@ -289,6 +289,16 @@ export function TimeSeriesChart({
   const activeVal = hoverIdx !== null ? values[hoverIdx] : null;
   const activeTime =
     hoverIdx !== null && windowId ? bucketTimeRange(windowId, hoverIdx, n) : null;
+  const midLabel =
+    windowId === "1h"
+      ? "30m ago"
+      : windowId === "24h"
+        ? "12h ago"
+        : windowId === "7d"
+          ? "3.5d ago"
+          : windowId === "30d"
+            ? "15d ago"
+            : "Midpoint";
 
   return (
     <div className="ts-chart">
@@ -346,6 +356,7 @@ export function TimeSeriesChart({
                   height={vh}
                   fill="transparent"
                   onMouseEnter={() => setHoverIdx(i)}
+                  onClick={() => setHoverIdx((cur) => (cur === i ? null : i))}
                 />
                 {isHovered && (
                   <rect
@@ -377,7 +388,7 @@ export function TimeSeriesChart({
 
       <div className="ts-chart-axis">
         <span>{startLabel}</span>
-        <span>Midpoint</span>
+        <span>{midLabel}</span>
         <span>{endLabel}</span>
       </div>
     </div>

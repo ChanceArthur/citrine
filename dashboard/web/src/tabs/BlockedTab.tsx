@@ -68,6 +68,7 @@ export function BlockedTab({
                 key={w.id}
                 type="button"
                 className={`seg-btn${windowId === w.id ? " active" : ""}`}
+                aria-pressed={windowId === w.id}
                 onClick={() => onWindowChange(w.id)}
               >
                 {w.label}
@@ -224,8 +225,10 @@ export function BlockedTab({
                         onClick={() => setSelectedIdx(i)}
                       >
                         <td className="num cell-muted nowrap">{ago(ev.at)}</td>
-                        <td className="cell-trunc" style={{ maxWidth: 185 }} title={ev.blocker}>
-                          <Badge level="warn">{ev.blocker}</Badge>
+                        <td title={ev.blocker}>
+                          <Badge level="warn" className="badge-trunc">
+                            <span className="badge-trunc-text">{ev.blocker}</span>
+                          </Badge>
                         </td>
                         <td>
                           {ev.country ? (

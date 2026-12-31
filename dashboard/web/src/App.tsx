@@ -23,12 +23,14 @@ import {
   IconAnalytics,
   IconBox,
   IconCheckCircle,
+  IconClose,
   IconCloudUpload,
   IconGlobe,
   IconHardDrive,
   IconHelp,
   IconKey,
   IconList,
+  IconLock,
   IconMenu,
   IconMoon,
   IconOverview,
@@ -41,7 +43,6 @@ import {
   IconSparkles,
   IconSun,
   IconTerminal,
-  IconUnlock,
 } from "./components/Icons";
 import { CommandPalette } from "./components/CommandPalette";
 import { LoginView } from "./components/LoginView";
@@ -203,6 +204,10 @@ export function App() {
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
     window.localStorage.setItem("citrine-theme", theme);
+    const metaTheme = document.querySelector('meta[name="theme-color"]');
+    if (metaTheme) {
+      metaTheme.setAttribute("content", theme === "dark" ? "#0a0b0f" : "#f4f4f1");
+    }
   }, [theme]);
 
   useEffect(() => {
@@ -381,7 +386,7 @@ export function App() {
         <div className="login-card">
           <div className="login-head">
             <div className="login-emblem">
-              <CitrineMark size={36} />
+              <CitrineMark size={74} />
             </div>
             <div className="login-title-wrap">
               <h1 className="login-title">Citrine Console</h1>
@@ -991,7 +996,7 @@ function DashboardApp({
             title={meta?.site || meta?.hostname || "Citrine Overview"}
           >
             <div className="sidebar-gem">
-              <CitrineMark size={26} />
+              <CitrineMark size={30} />
             </div>
             <div className="sidebar-brand-text">
               <div className="sidebar-site">{meta?.site || meta?.hostname || "Citrine"}</div>
@@ -1008,8 +1013,18 @@ function DashboardApp({
             onClick={toggleSidebar}
             title={sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"}
             aria-label={sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"}
+            aria-expanded={!sidebarCollapsed}
           >
             <IconSidebar size={15} />
+          </button>
+
+          <button
+            type="button"
+            className="btn btn-icon btn-ghost sidebar-mobile-close show-mobile-flex"
+            onClick={() => setMobileNavOpen(false)}
+            aria-label="Close navigation"
+          >
+            <IconClose size={16} />
           </button>
         </div>
 
@@ -1041,6 +1056,7 @@ function DashboardApp({
                     key={item.id}
                     type="button"
                     className={`nav-item${active ? " active" : ""}`}
+                    aria-current={active ? "page" : undefined}
                     onClick={() => navigate(item.id)}
                     title={sidebarCollapsed ? item.label : undefined}
                   >
@@ -1100,6 +1116,19 @@ function DashboardApp({
                 </span>
               )}
             </button>
+
+            <button
+              type="button"
+              className="sidebar-tool-btn show-mobile-flex"
+              onClick={() => {
+                setMobileNavOpen(false);
+                setSecretsOpen(true);
+              }}
+              title="Open Secrets Vault"
+            >
+              <IconKey size={15} />
+              <span className="sidebar-tool-label">Secrets</span>
+            </button>
           </div>
 
           <div className="sidebar-account">
@@ -1147,9 +1176,9 @@ function DashboardApp({
                   disabled={locking}
                   onClick={handleSignOut}
                   title="Lock session & sign out"
-                  aria-label="Sign out"
+                  aria-label="Lock session & sign out"
                 >
-                  <IconUnlock size={15} />
+                  <IconLock size={15} />
                 </button>
               )}
             </div>
@@ -1165,6 +1194,7 @@ function DashboardApp({
               className="btn btn-icon btn-ghost mobile-menu-btn"
               onClick={() => setMobileNavOpen(true)}
               aria-label="Open navigation"
+              aria-expanded={mobileNavOpen}
             >
               <IconMenu size={18} />
             </button>

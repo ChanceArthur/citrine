@@ -58,7 +58,7 @@ export function TasksDrawer({
 
   return (
     <div className="drawer-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <aside className="drawer" role="dialog" aria-label="Activity and background tasks">
+      <aside className="drawer" role="dialog" aria-modal="true" aria-label="Activity and background tasks">
         <div className="modal-head">
           <div className="modal-title-group">
             <div style={{ display: "flex", alignItems: "center", gap: 10 }}>

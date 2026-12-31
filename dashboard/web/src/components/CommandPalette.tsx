@@ -10,6 +10,7 @@ import {
   IconHelp,
   IconKey,
   IconList,
+  IconLock,
   IconMoon,
   IconOverview,
   IconPlus,
@@ -21,7 +22,6 @@ import {
   IconSparkles,
   IconSun,
   IconTerminal,
-  IconUnlock,
 } from "./Icons";
 
 export interface PaletteCommand {
@@ -275,7 +275,7 @@ export function CommandPalette({
         label: "Lock & Sign Out",
         subtitle: "Clear cached sudo credentials and end this web session",
         keywords: "logout lock exit password",
-        icon: <IconUnlock size={16} />,
+        icon: <IconLock size={16} />,
         run: onSignOut,
       });
     }

@@ -299,6 +299,7 @@ export function LogsTab({
                   key={p}
                   type="button"
                   className={`seg-btn${prio === p ? " active" : ""}`}
+                  aria-pressed={prio === p}
                   onClick={() => setPrio(p)}
                 >
                   {label}
@@ -309,6 +310,7 @@ export function LogsTab({
             <button
               type="button"
               className={`btn btn-sm btn-icon${wrapLines ? " btn-accent-soft" : ""}`}
+              aria-pressed={wrapLines}
               onClick={() => setWrapLines((w) => !w)}
               title={wrapLines ? "Disable line wrapping" : "Wrap long lines"}
               aria-label="Toggle line wrap"
@@ -333,6 +335,7 @@ export function LogsTab({
             <button
               type="button"
               className={`btn btn-sm${follow ? " btn-ok-soft" : ""}`}
+              aria-pressed={follow}
               onClick={() => {
                 if (!follow) jumpToLatest();
                 else setFollow(false);

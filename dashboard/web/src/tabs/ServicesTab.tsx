@@ -144,7 +144,7 @@ export function ServicesTab({
                         {row.state || "failed"}
                       </Badge>
                     </td>
-                    <td className="num cell-muted">{row.since ? ago(row.since) : "—"}</td>
+                    <td className="num cell-muted nowrap">{row.since ? ago(row.since) : "—"}</td>
                     <td className="right">
                       <div className="row-actions">
                         <button type="button" className="btn btn-sm" onClick={() => openUnitLogs(row)}>
@@ -180,6 +180,7 @@ export function ServicesTab({
             <button
               type="button"
               className={`seg-btn${scope === "all" ? " active" : ""}`}
+              aria-pressed={scope === "all"}
               onClick={() => setScope("all")}
             >
               All Units
@@ -187,6 +188,7 @@ export function ServicesTab({
             <button
               type="button"
               className={`seg-btn${scope === "timers" ? " active" : ""}`}
+              aria-pressed={scope === "timers"}
               onClick={() => setScope("timers")}
             >
               Scheduled Jobs <span className="seg-count">{scheduled.length}</span>
@@ -194,6 +196,7 @@ export function ServicesTab({
             <button
               type="button"
               className={`seg-btn${scope === "system" ? " active" : ""}`}
+              aria-pressed={scope === "system"}
               onClick={() => setScope("system")}
             >
               System
@@ -201,6 +204,7 @@ export function ServicesTab({
             <button
               type="button"
               className={`seg-btn${scope === "user" ? " active" : ""}`}
+              aria-pressed={scope === "user"}
               onClick={() => setScope("user")}
             >
               User Session
@@ -334,7 +338,7 @@ export function ServicesTab({
                         {row.state}
                       </Badge>
                     </td>
-                    <td className="num cell-muted">{row.since ? ago(row.since) : "—"}</td>
+                    <td className="num cell-muted nowrap">{row.since ? ago(row.since) : "—"}</td>
                     <td className="right">
                       <div className="row-actions">
                         <button

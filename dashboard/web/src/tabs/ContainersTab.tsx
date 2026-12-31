@@ -213,6 +213,7 @@ export function ContainersTab({
             <button
               type="button"
               className={`seg-btn${filterMode === "all" ? " active" : ""}`}
+              aria-pressed={filterMode === "all"}
               onClick={() => setFilterMode("all")}
             >
               All <span className="seg-count">{items.length}</span>
@@ -220,6 +221,7 @@ export function ContainersTab({
             <button
               type="button"
               className={`seg-btn${filterMode === "running" ? " active" : ""}`}
+              aria-pressed={filterMode === "running"}
               onClick={() => setFilterMode("running")}
             >
               Running <span className="seg-count">{counts.running}</span>
@@ -228,6 +230,7 @@ export function ContainersTab({
               <button
                 type="button"
                 className={`seg-btn${filterMode === "updates" ? " active" : ""}`}
+                aria-pressed={filterMode === "updates"}
                 onClick={() => setFilterMode("updates")}
               >
                 Updates <span className="seg-count info">{counts.updates}</span>
@@ -237,6 +240,7 @@ export function ContainersTab({
               <button
                 type="button"
                 className={`seg-btn${filterMode === "attention" ? " active" : ""}`}
+                aria-pressed={filterMode === "attention"}
                 onClick={() => setFilterMode("attention")}
               >
                 Attention <span className="seg-count warn">{counts.attention}</span>
@@ -256,6 +260,7 @@ export function ContainersTab({
             <button
               type="button"
               className={`seg-btn icon-only${viewMode === "cards" ? " active" : ""}`}
+              aria-pressed={viewMode === "cards"}
               onClick={() => setViewMode("cards")}
               title="Card view"
               aria-label="Card view"
@@ -265,6 +270,7 @@ export function ContainersTab({
             <button
               type="button"
               className={`seg-btn icon-only${viewMode === "table" ? " active" : ""}`}
+              aria-pressed={viewMode === "table"}
               onClick={() => setViewMode("table")}
               title="Table view"
               aria-label="Table view"
@@ -377,10 +383,7 @@ export function ContainersTab({
                       <div className="workload-image mono" title={ct.image}>
                         {ct.shortImage}
                         {ct.imageCreated && (
-                          <span className="dim">
-                            {" "}
-                            · built {spanSec((Date.now() - new Date(ct.imageCreated).getTime()) / 1000)} ago
-                          </span>
+                          <span className="dim"> · built {ago(ct.imageCreated)}</span>
                         )}
                       </div>
 

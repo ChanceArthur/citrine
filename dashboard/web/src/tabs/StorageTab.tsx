@@ -38,6 +38,8 @@ export function StorageTab({
     return <LoadingState label="Inspecting storage pool and block devices…" />;
   }
 
+  const hasAdoptable = (data.disks ?? []).some((d) => d.adoptable);
+
   const renderSmart = (d: DiskDTO) => {
     const sm = d.smart;
     if (sm.loading) {
@@ -324,7 +326,7 @@ export function StorageTab({
                   <th>Bus</th>
                   <th>Role</th>
                   <th>SMART Telemetry</th>
-                  <th className="right">Pool Action</th>
+                  {hasAdoptable && <th className="right">Pool Action</th>}
                 </tr>
               </thead>
               <tbody>
@@ -345,7 +347,7 @@ export function StorageTab({
                         </div>
                       </div>
                     </td>
-                    <td className="right num cell-main">{size(d.size)}</td>
+                    <td className="right num cell-main nowrap">{size(d.size)}</td>
                     <td className="cell-muted">{d.model || "—"}</td>
                     <td>
                       {d.bus ? (
@@ -358,17 +360,19 @@ export function StorageTab({
                       <Badge level={d.pool ? "accent" : d.backup ? "info" : "none"}>{d.role}</Badge>
                     </td>
                     <td>{renderSmart(d)}</td>
-                    <td className="right">
-                      {d.adoptable && (
-                        <button
-                          type="button"
-                          className="btn btn-sm btn-danger"
-                          onClick={() => setAdoptDisk(d)}
-                        >
-                          Adopt into pool
-                        </button>
-                      )}
-                    </td>
+                    {hasAdoptable && (
+                      <td className="right">
+                        {d.adoptable && (
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-danger"
+                            onClick={() => setAdoptDisk(d)}
+                          >
+                            Adopt into pool
+                          </button>
+                        )}
+                      </td>
+                    )}
                   </tr>
                 ))}
               </tbody>

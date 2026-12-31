@@ -1,35 +1,18 @@
-import { useId } from "react";
+import citrineLogo from "../assets/logo.png";
 
-export function CitrineMark({ size = 24 }: { size?: number }) {
-  const uid = useId();
-  const h = Math.round((size * 46) / 64);
+export function CitrineMark({ size = 28, className }: { size?: number; className?: string }) {
+  const h = Math.round((size * 550) / 824);
   return (
-    <svg width={size} height={h} viewBox="0 0 64 46" fill="none" aria-hidden="true">
-      <defs>
-        <linearGradient id={`${uid}-main`} x1="12" y1="4" x2="52" y2="44" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#FFE082" />
-          <stop offset="45%" stopColor="#F9C23C" />
-          <stop offset="100%" stopColor="#D96B14" />
-        </linearGradient>
-        <linearGradient id={`${uid}-hi`} x1="18" y1="6" x2="40" y2="28" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#FFF5D1" />
-          <stop offset="100%" stopColor="#F9B834" />
-        </linearGradient>
-        <linearGradient id={`${uid}-deep`} x1="32" y1="26" x2="32" y2="44" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#E07B18" />
-          <stop offset="100%" stopColor="#9A3F06" />
-        </linearGradient>
-      </defs>
-      <path
-        d="M14 43H51C57.6 43 62 38.2 62 32C62 26.6 58.2 22.1 53 21.1C52.6 13.7 46.7 8 39.2 8C36.6 8 34.2 8.7 32.1 10C29.4 5.2 24.4 2 18.6 2C10.5 2 4 8.5 4 16.6C4 17.5 4.1 18.4 4.3 19.3C2.9 21.4 2 24.1 2 27C2 35.8 7.2 43 14 43Z"
-        fill={`url(#${uid}-main)`}
-        stroke="#B8560C"
-        strokeWidth="1.5"
-      />
-      <polygon points="18.6,4 30,11 26,27 11,22" fill={`url(#${uid}-hi)`} opacity="0.72" />
-      <polygon points="30,11 45,12 50,23 26,27" fill="#F9C23C" opacity="0.55" />
-      <polygon points="11,22 26,27 50,23 58,34 49,42 15,42 6,33" fill={`url(#${uid}-deep)`} opacity="0.45" />
-    </svg>
+    <img
+      src={citrineLogo}
+      width={size}
+      height={h}
+      alt=""
+      aria-hidden="true"
+      decoding="async"
+      draggable={false}
+      className={className ? `citrine-mark ${className}` : "citrine-mark"}
+    />
   );
 }
 

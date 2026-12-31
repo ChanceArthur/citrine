@@ -91,6 +91,7 @@ export function AllowedTab({
                 key={w.id}
                 type="button"
                 className={`seg-btn${windowId === w.id ? " active" : ""}`}
+                aria-pressed={windowId === w.id}
                 onClick={() => onWindowChange(w.id)}
               >
                 {w.label}
@@ -101,6 +102,7 @@ export function AllowedTab({
           <button
             type="button"
             className={`btn btn-sm${bots ? " btn-accent-soft" : ""}`}
+            aria-pressed={bots}
             onClick={() => onBotsChange(!bots)}
           >
             <span>{bots ? "Showing bot traffic" : "Excluding bots"}</span>

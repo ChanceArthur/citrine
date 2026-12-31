@@ -307,8 +307,8 @@ export function BackupsTab({
               <tbody>
                 {filteredSnapshots.map((sn) => (
                   <tr key={sn.id}>
-                    <td className="num cell-main">{stamp(sn.time)}</td>
-                    <td className="num cell-muted">{ago(sn.time)}</td>
+                    <td className="num cell-main nowrap">{stamp(sn.time)}</td>
+                    <td className="num cell-muted nowrap">{ago(sn.time)}</td>
                     <td>
                       <div className="chip-list">
                         {(sn.tags ?? []).map((t) => (

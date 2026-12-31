@@ -176,6 +176,7 @@ export function SudoModal({
   onClose: () => void;
 }) {
   const [pw, setPw] = useState("");
+  const [reveal, setReveal] = useState(false);
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
   const pwRef = useRef<HTMLInputElement>(null);
@@ -193,6 +194,7 @@ export function SudoModal({
     if (!password || busy) return;
     setBusy(true);
     setErr("");
+    setReveal(false);
     try {
       const res = await apiPost<{ unlocked: boolean; authenticated?: boolean; expiresAt?: string }>(
         "/api/sudo/unlock",
@@ -241,20 +243,32 @@ export function SudoModal({
         <label className="field-label" htmlFor="sudo-pw">
           Account password
         </label>
-        <input
-          ref={pwRef}
-          id="sudo-pw"
-          type="password"
-          className="input"
-          autoComplete="current-password"
-          autoCorrect="off"
-          autoCapitalize="off"
-          spellCheck={false}
-          value={pw}
-          onChange={(e) => setPw(e.target.value)}
-          disabled={busy}
-          autoFocus
-        />
+        <div className="password-wrap">
+          <input
+            ref={pwRef}
+            id="sudo-pw"
+            type={reveal ? "text" : "password"}
+            className="input password-input"
+            autoComplete="current-password"
+            autoCorrect="off"
+            autoCapitalize="off"
+            spellCheck={false}
+            value={pw}
+            onChange={(e) => setPw(e.target.value)}
+            disabled={busy}
+            autoFocus
+          />
+          <button
+            type="button"
+            className="password-toggle"
+            onClick={() => setReveal((r) => !r)}
+            tabIndex={-1}
+            aria-label={reveal ? "Hide password" : "Show password"}
+            title={reveal ? "Hide password" : "Show password"}
+          >
+            {reveal ? <IconEyeOff size={15} /> : <IconEye size={15} />}
+          </button>
+        </div>
         {err && <span className="field-error">{err}</span>}
       </form>
     </ModalFrame>
@@ -433,12 +447,13 @@ export function SecretsModal({
       onClose={closeModal}
       footer={
         mode === "list" ? (
-          <button type="button" className="btn btn-primary" onClick={closeModal} disabled={busy}>
+          <button key="done" type="button" className="btn btn-primary" onClick={closeModal} disabled={busy}>
             Done
           </button>
         ) : mode === "paste" ? (
           <>
             <button
+              key="back-paste"
               type="button"
               className="btn"
               disabled={busy}
@@ -450,6 +465,7 @@ export function SecretsModal({
               Back to keys
             </button>
             <button
+              key="apply-paste"
               type="button"
               className="btn btn-primary"
               disabled={!block.trim() || busy}
@@ -461,6 +477,7 @@ export function SecretsModal({
         ) : (
           <>
             <button
+              key="back-edit"
               type="button"
               className="btn"
               disabled={busy}
@@ -473,6 +490,7 @@ export function SecretsModal({
               Back to keys
             </button>
             <button
+              key="save-edit"
               type="submit"
               form="secret-edit-form"
               className="btn btn-primary"
@@ -579,7 +597,7 @@ export function SecretsModal({
       {mode === "edit" && editing && (
         <form id="secret-edit-form" className="field" onSubmit={submitValue}>
           <div className="secret-edit-banner">
-            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <div className="secret-edit-head">
               <IconKey size={16} className="accent" />
               <code className="mono" style={{ fontSize: 14, fontWeight: 600 }}>
                 {editing.name}

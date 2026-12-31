@@ -98,7 +98,7 @@ export function LoginView({
       <main className="login-card" aria-label="Sign in to Citrine">
         <div className="login-head">
           <div className="login-emblem">
-            <CitrineMark size={38} />
+            <CitrineMark size={74} />
           </div>
           <div className="login-title-wrap">
             <h1 className="login-title">Citrine Console</h1>

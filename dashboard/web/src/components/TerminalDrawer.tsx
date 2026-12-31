@@ -326,32 +326,33 @@ export function TerminalDrawer({
       <div className="term-header">
         <div className="term-tabs">
           {sessions.map((s) => (
-            <button
+            <div
               key={s.id}
-              type="button"
               className={`term-tab${s.id === activeId ? " active" : ""}`}
-              onClick={() => onSelect(s.id)}
             >
-              {s.kind === "agy" ? (
-                <IconSparkles size={13} />
-              ) : s.kind === "container" ? (
-                <IconBox size={13} />
-              ) : (
-                <IconTerminal size={13} />
-              )}
-              <span>{s.title}</span>
-              <span
+              <button
+                type="button"
+                className="term-tab-btn"
+                onClick={() => onSelect(s.id)}
+              >
+                {s.kind === "agy" ? (
+                  <IconSparkles size={13} />
+                ) : s.kind === "container" ? (
+                  <IconBox size={13} />
+                ) : (
+                  <IconTerminal size={13} />
+                )}
+                <span>{s.title}</span>
+              </button>
+              <button
+                type="button"
                 className="term-tab-close"
-                role="button"
                 aria-label={`Close ${s.title}`}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onCloseTab(s.id);
-                }}
+                onClick={() => onCloseTab(s.id)}
               >
                 <IconClose size={12} />
-              </span>
-            </button>
+              </button>
+            </div>
           ))}
           <button type="button" className="btn btn-sm btn-ghost" onClick={onNewHost} title="Open new host shell">
             <IconPlus size={13} /> Host shell

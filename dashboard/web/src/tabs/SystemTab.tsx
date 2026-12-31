@@ -356,7 +356,7 @@ export function SystemTab({
                         </span>
                       )}
                     </td>
-                    <td className="num cell-muted">{ago(d.timestamp)}</td>
+                    <td className="num cell-muted nowrap">{ago(d.timestamp)}</td>
                     <td>
                       <code className="inline-code mono">:{d.tag || "—"}</code>
                     </td>

@@ -20,7 +20,6 @@ import {
 import {
   Badge,
   Card,
-  Dot,
   EmptyState,
   ErrorNotice,
   LoadingState,
@@ -219,9 +218,11 @@ export function OverviewTab({
         >
           <div className="metric-card-top">
             <div className="metric-info" style={{ width: "100%" }}>
-              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
                 <span className="metric-label">Network Throughput</span>
-                <Dot level="info" pulse />
+                <Badge level="info" dot>
+                  Live
+                </Badge>
               </div>
               <div className="net-rates-grid">
                 <div className="net-rate-box">
@@ -357,7 +358,7 @@ export function OverviewTab({
                 >
                   <div className="schedule-item-left">
                     <span className="schedule-dot" />
-                    <div>
+                    <div className="schedule-info">
                       <div className="schedule-name">{tm.name}</div>
                       <div className="schedule-unit mono">{tm.id}</div>
                     </div>
