@@ -61,7 +61,7 @@ export function TasksDrawer({
       <aside className="drawer" role="dialog" aria-modal="true" aria-label="Activity and background tasks">
         <div className="modal-head">
           <div className="modal-title-group">
-            <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+            <div style={{ display: "flex", alignItems: "center", gap: "6px 10px", flexWrap: "wrap" }}>
               <h3 className="modal-title">Operations & Activity</h3>
               <Badge>{tasks.length} this session</Badge>
             </div>
